@@ -79,19 +79,20 @@ A correção adiciona `-dontobfuscate` e regras keep específicas à extensão, 
 
 O GitHub Actions gera um único bundle `.mpp`. Build bem-sucedido confirma compilação, não prova instalação nem comportamento em aparelho. O critério para uma versão testada é aplicar os patches no Gboard 18.5.4, instalar no Galaxy A15 e testar a tela, animações, arrastar/soltar, teclas personalizadas, persistência e restauração.
 
-## Preset QGFPW + Black Gray (integrados no mesmo .mpp)
+## Layout padrão QFPZWG (única alteração ativada por padrão)
 
-O patch aplica automaticamente o layout às três fileiras alfabéticas, preservando as demais fileiras nativas e as teclas de função:
+O patch reorganiza somente as 26 teclas alfabéticas nativas do Gboard nas três fileiras abaixo:
 
 ```text
-Qgfpwjlduh
-Arszyneio
-Tcxvbkm
+qfpzwglduh
+asryjneio
+tcxvbkm
 ```
 
-As cores também fazem parte do runtime incluído no mesmo bundle Morphe: rótulos das letras em `#3B3B3B` e fundos das teclas de ação azuis (Shift, Backspace, Enter e teclas de função identificadas) em `#000000`. Não é necessário importar um tema ZIP separado.
+As teclas existentes são reposicionadas; não são substituídas por teclas artificiais. O patch preserva as teclas de função e as demais fileiras, além dos parâmetros originais de cada posição. Não aplica cores, temas, efeitos visuais, sons ou alterações de comportamento de outras teclas.
 
-A instalação usa um único arquivo `.mpp`. O preset só é marcado como aplicado depois de comparar a ordem salva com a ordem efetivamente encontrada na árvore do teclado; se a aplicação falhar, o runtime tenta novamente no próximo layout/toque.
+No Morphe, os patches **Gboard Cafe Core** e **QFPZWG Keyboard Layout** são os únicos marcados por padrão. Integração de configurações, efeitos e diagnósticos permanecem opcionais e desativados por padrão.
+
 
 ## Licença e marcas
 
