@@ -7,7 +7,7 @@ import app.morphe.patcher.patch.resourcePatch
 val gboardCafeSettingsIntegrationPatch = resourcePatch(
     name = "Settings Integration",
     description = "Adds Gboard Cafe to Gboard's own settings screen.",
-    default = true,
+    default = false,
 ) {
     compatibleWith(gboardCafeCompatibility)
     dependsOn(gboardCafeCorePatch)
