@@ -23,10 +23,9 @@ val gboardUniformLayoutPatch = bytecodePatch(
     default = true,
 ) {
     compatibleWith(gboardCompatibility)
+    extendWith("extensions/uniform-runtime/uniform-runtime.mpe")
 
     execute {
-        extendWith("extensions/uniform-runtime/uniform-runtime.mpe")
-
         val keyboardLayout = Fingerprint(
             definingClass = "Lcom/google/android/libraries/inputmethod/widgets/SoftKeyboardView;",
             name = "onLayout",
