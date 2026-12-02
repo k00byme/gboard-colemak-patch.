@@ -30,3 +30,6 @@ It does not add UI, colors, themes, key effects, sounds, custom keys, or setting
 ## Verification boundary
 
 CI compilation confirms that the patch bundle builds. Visual uniformity, touch behavior, and compatibility still require testing on the target phone.
+## Runtime extension registration
+
+The runtime DEX is registered at patch-configuration scope before its injected `afterLayout` call is added. The generated Morphe patch must include and merge `uniform-runtime.mpe`; a missing runtime class at host startup makes the keyboard unusable.
