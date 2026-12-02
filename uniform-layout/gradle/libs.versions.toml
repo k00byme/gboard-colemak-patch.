@@ -1,0 +1,5 @@
+[versions]
+morphe-patcher = "2.3.0"
+
+[libraries]
+morphe-patcher = { module = "app.morphe:morphe-patcher", version.ref = "morphe-patcher" }
