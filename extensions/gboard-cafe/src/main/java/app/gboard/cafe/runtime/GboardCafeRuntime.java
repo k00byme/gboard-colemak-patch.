@@ -210,35 +210,25 @@ public final class GboardCafeRuntime {
             if (!(keyboard instanceof ViewGroup)) return;
             layoutCallbacks++;
             lastKeyboard = new WeakReference<>(keyboard);
-            migrateToLowLatencyDefaults(keyboard.getContext());
             final ViewGroup root = (ViewGroup) keyboard;
 
-            // Multiple onLayout returns can arrive in one frame. Queue only one
-            // pass per root, and stop traversing/reflection-scanning the tree once
-            // the native rows and colors have been applied successfully.
+            // Queue one layout-only pass per root. No theme, color, or effect
+            // preferences are read or changed by this patch.
             if (PENDING_AFTER_LAYOUT.containsKey(root)
-                    || (APPLIED_QGFPW_ROOTS.containsKey(root)
-                    && APPLIED_BLACK_GRAY_ROOTS.containsKey(root))) return;
+                    || APPLIED_QGFPW_ROOTS.containsKey(root)) return;
 
             PENDING_AFTER_LAYOUT.put(root, Boolean.TRUE);
             boolean posted = root.post(() -> {
                 PENDING_AFTER_LAYOUT.remove(root);
                 try {
-                    if (!APPLIED_QGFPW_ROOTS.containsKey(root)) {
-                        if (applyForcedQgfpwLayout(root)) {
-                            APPLIED_QGFPW_ROOTS.put(root, Boolean.TRUE);
-                            lastLayoutStatus = "Preset Qgfpwjlduh / Arszyneio / Tcxvbkm aplicado diretamente";
-                            lastAppliedKeyCount = 26;
-                            lastAppliedRowCount = 3;
-                        } else {
-                            lastLayoutStatus = "Aguardando três fileiras alfabéticas 10/9/7";
-                            return;
-                        }
-                    }
-
-                    if (!APPLIED_BLACK_GRAY_ROOTS.containsKey(root)) {
-                        applyBlackGrayColors(root);
-                        APPLIED_BLACK_GRAY_ROOTS.put(root, Boolean.TRUE);
+                    if (APPLIED_QGFPW_ROOTS.containsKey(root)) return;
+                    if (applyForcedQfpzwgLayout(root)) {
+                        APPLIED_QGFPW_ROOTS.put(root, Boolean.TRUE);
+                        lastLayoutStatus = "Layout qfpzwglduh / asryjneio / tcxvbkm aplicado";
+                        lastAppliedKeyCount = 26;
+                        lastAppliedRowCount = 3;
+                    } else {
+                        lastLayoutStatus = "Aguardando as três fileiras alfabéticas 10/9/7";
                     }
                 } catch (Throwable error) {
                     lastLayoutStatus = "Falha ao aplicar layout: "
@@ -371,7 +361,7 @@ public final class GboardCafeRuntime {
      * screen rows, not on a guessed ViewGroup tree. This avoids depending on
      * Gboard's private helper/spacer hierarchy and keeps native key behaviour.
      */
-    private static boolean applyForcedQgfpwLayout(ViewGroup root) {
+    private static boolean applyForcedQfpzwgLayout(ViewGroup root) {
         try {
             ArrayList<View> allKeys = new ArrayList<>();
             collectKeyViews(root, allKeys);
@@ -421,7 +411,7 @@ public final class GboardCafeRuntime {
                 if (!byLetter.containsKey(letter)) return false;
             }
 
-            final String[] wantedRows = {"qgfpwjlduh", "arszyneio", "tcxvbkm"};
+            final String[] wantedRows = {"qfpzwglduh", "asryjneio", "tcxvbkm"};
             for (int row = 0; row < rows.size(); row++) {
                 ArrayList<View> keys = rows.get(row);
                 Collections.sort(keys, (left, right) -> {
@@ -479,8 +469,7 @@ public final class GboardCafeRuntime {
                     View originalSlot = originalChildren.get(i);
                     View replacement = replacements.get(originalSlot);
                     View child = replacement == null ? originalSlot : replacement;
-                    ViewGroup.LayoutParams params = layoutParamsForRow(
-                            parent, child, originalParams.get(i));
+                    ViewGroup.LayoutParams params = originalParams.get(i);
                     parent.addView(child, params);
                 }
                 parent.requestLayout();
