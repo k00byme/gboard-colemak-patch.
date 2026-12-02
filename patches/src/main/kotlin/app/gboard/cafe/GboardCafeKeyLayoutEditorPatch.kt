@@ -7,12 +7,12 @@ import com.android.tools.smali.dexlib2.Opcode
 
 /** Captures and reapplies the user's editable key arrangement. */
 val gboardCafeKeyLayoutEditorPatch = bytecodePatch(
-    name = "QGFPW Layout + Black Gray Colors",
-    description = "Applies Qgfpwjlduh / Arszyneio / Tcxvbkm and recolors letter labels #3B3B3B and blue action keys #000000.",
+    name = "QFPZWG Keyboard Layout",
+    description = "Reorders only the existing native letter keys into qfpzwglduh / asryjneio / tcxvbkm.",
     default = true,
 ) {
     compatibleWith(gboardCafeCompatibility)
-    dependsOn(gboardCafeSettingsIntegrationPatch)
+    dependsOn(gboardCafeCorePatch)
 
     execute {
         val keyboardLayout = Fingerprint(
