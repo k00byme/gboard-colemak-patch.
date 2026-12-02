@@ -1,8 +1,8 @@
-name: Build Gboard QGFPW Black Gray Morphe patch
+name: Build Gboard QFPZWG layout-only Morphe patch
 
 on:
   push:
-    branches: [main]
+    branches: [main, layout-only-qfpzwglduh]
   pull_request:
   workflow_dispatch:
 
@@ -30,7 +30,7 @@ jobs:
       - name: Upload the single .mpp bundle
         uses: actions/upload-artifact@v4
         with:
-          name: gboard-qgfpw-black-gray-mpp
+          name: gboard-qfpzwg-layout-only-mpp
           path: patches/build/libs/*.mpp
           if-no-files-found: error
           retention-days: 14
