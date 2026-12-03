@@ -266,49 +266,6 @@ public final class UniformLayoutRuntime {
      * The width is calculated from the measured row width after accounting for
      * parent padding, non-letter children, and every child's horizontal margins.
      */
-    private static boolean applyFixedEqualWidth(Row row) {
-        try {
-            LinearLayout parent = row.parent;
-            int available = parent.getWidth() - parent.getPaddingLeft()
-                    - parent.getPaddingRight();
-            int horizontalMargins = 0;
-            int fixedChildren = 0;
-            Set<View> letters = new HashSet<>(row.finalKeys);
-
-            for (int i = 0; i < parent.getChildCount(); i++) {
-                View child = parent.getChildAt(i);
-                ViewGroup.LayoutParams raw = child.getLayoutParams();
-                int left = raw instanceof ViewGroup.MarginLayoutParams
-                        ? ((ViewGroup.MarginLayoutParams) raw).leftMargin : 0;
-                int right = raw instanceof ViewGroup.MarginLayoutParams
-                        ? ((ViewGroup.MarginLayoutParams) raw).rightMargin : 0;
-                horizontalMargins += left + right;
-                if (!letters.contains(child)) {
-                    fixedChildren += child.getWidth();
-                }
-            }
-
-            int equalWidth = (available - horizontalMargins - fixedChildren)
-                    / row.finalKeys.size();
-            if (equalWidth <= 0) return false;
-
-            for (View key : row.finalKeys) {
-                ViewGroup.LayoutParams raw = key.getLayoutParams();
-                if (!(raw instanceof LinearLayout.LayoutParams)) return false;
-                LinearLayout.LayoutParams params =
-                        new LinearLayout.LayoutParams((LinearLayout.LayoutParams) raw);
-                params.width = equalWidth;
-                params.weight = 0f;
-                key.setLayoutParams(params);
-            }
-            parent.setWeightSum(0f);
-            return true;
-        } catch (Throwable error) {
-            Log.w(TAG, "Fixed-width fallback was unavailable.", error);
-            return false;
-        }
-    }
-
     private static int medianMargin(List<View> slots, boolean left) {
         ArrayList<Integer> values = new ArrayList<>();
         for (View view : slots) {
