@@ -62,6 +62,11 @@ public final class UniformLayoutRuntime {
             if (!(keyboard instanceof ViewGroup)) return;
             final ViewGroup root = (ViewGroup) keyboard;
 
+            // Once all 26 views already carry their target definitions, leave
+            // them alone. Reassigning all SoftKeyDefs on every onLayout cycle
+            // can reset Gboard's live shift/auto-capitalization state.
+            if (isAlreadyRemapped(root)) return;
+
             if (Boolean.TRUE.equals(PENDING.get(root))
                     || Boolean.TRUE.equals(APPLYING.get(root))) {
                 return;
@@ -106,6 +111,15 @@ public final class UniformLayoutRuntime {
         // remapped version. Other arrangements and symbol pages are ignored.
         boolean originalQwerty = matchesRows(currentRows, ORIGINAL_QWERTY_ROWS);
         boolean alreadyRemapped = matchesRows(currentRows, TARGET_LABEL_ROWS);
+
+        // The setter hook below handles an individual native rebind. Do not
+        // reassign all 26 definitions when this same set of views is already
+        // mapped; doing so repeatedly interferes with Gboard's capitalization.
+        if (alreadyRemapped && allViewsHaveTargetDefinitions(rows)) {
+            Log.d(TAG, "Mapping already active; skipping full key-definition reassignment.");
+            return true;
+        }
+
         if (!originalQwerty && !alreadyRemapped) {
             Log.d(TAG, "Waiting for complete QWERTY/remapped 10/9/7 rows.");
             return false;
@@ -222,12 +236,43 @@ public final class UniformLayoutRuntime {
     public static Object remapDefinition(View key, Object requestedDefinition) {
         try {
             if (key == null) return requestedDefinition;
+
+            // Symbol/number pages can reuse SoftKeyView instances. Only enforce
+            // the letter remap while this view is currently displaying a letter.
+            if (readVisibleLetter(key) == 0) return requestedDefinition;
+
             Object wanted = TARGET_DEFINITIONS_BY_VIEW.get(key);
             return wanted != null ? wanted : requestedDefinition;
         } catch (Throwable error) {
             Log.w(TAG, "Could not enforce the persistent key definition.", error);
             return requestedDefinition;
         }
+    }
+
+    private static boolean isAlreadyRemapped(ViewGroup root) {
+        ArrayList<View> keyViews = new ArrayList<>();
+        collectSoftKeys(root, keyViews);
+
+        ArrayList<Row> rows = buildRows(root, keyViews);
+        if (rows == null || rows.size() != TARGET_LABEL_ROWS.length) return false;
+
+        for (int rowIndex = 0; rowIndex < rows.size(); rowIndex++) {
+            if (!TARGET_LABEL_ROWS[rowIndex].equals(rowLetters(rows.get(rowIndex)))) {
+                return false;
+            }
+        }
+        return allViewsHaveTargetDefinitions(rows);
+    }
+
+    private static boolean allViewsHaveTargetDefinitions(List<Row> rows) {
+        int count = 0;
+        for (Row row : rows) {
+            for (View key : row.keys) {
+                if (!TARGET_DEFINITIONS_BY_VIEW.containsKey(key)) return false;
+                count++;
+            }
+        }
+        return count == 26;
     }
 
     private static ArrayList<Row> buildRows(View root, List<View> keys) {
