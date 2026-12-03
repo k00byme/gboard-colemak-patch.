@@ -1,377 +1,382 @@
 package app.keyboard.layout.runtime;
 
-import android.text.TextUtils;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.ViewTreeObserver;
-import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.WeakHashMap;
 
 /**
- * Minimal runtime for the uniform Gboard layout patch.
+ * Keeps the physical QWERTY key slots untouched.
  *
- * Existing native SoftKeyView instances are moved between their original slots.
- * Each horizontal key row is then measured with equal weight and standardized
- * horizontal margins. No input handlers, themes, colors, or key actions change.
+ * The original SoftKeyDef objects are reassigned between the existing
+ * SoftKeyView instances. A SoftKeyDef carries both the rendered key label
+ * and the native key actions, so the visible glyph and emitted character
+ * remain paired without moving, resizing, or rebuilding any key view.
  */
 public final class UniformLayoutRuntime {
-    private static final String TAG = "GboardUniformLayout";
-    private static final String KEY_CLASS =
+    private static final String TAG = "GboardKeyRemap";
+    private static final String SOFT_KEY_CLASS =
             "com.google.android.libraries.inputmethod.widgets.SoftKeyView";
-    private static final String[] TARGET_ROWS = {
+    private static final String SOFT_KEY_DEF_CLASS =
+            "com.google.android.libraries.inputmethod.metadata.SoftKeyDef";
+
+    private static final String[] ORIGINAL_QWERTY_ROWS = {
+            "qwertyuiop",
+            "asdfghjkl",
+            "zxcvbnm"
+    };
+
+    private static final String[] TARGET_LABEL_ROWS = {
             "qfpzwglduh",
             "asryjneio",
             "tcxvbkm"
     };
 
     private static final WeakHashMap<View, Boolean> PENDING = new WeakHashMap<>();
+    private static final WeakHashMap<View, Boolean> APPLYING = new WeakHashMap<>();
     private static final WeakHashMap<View, Boolean> APPLIED = new WeakHashMap<>();
+
+    // SoftKeyDef instances are native immutable definitions from the original
+    // QWERTY keyboard. Cache once so new/recreated key views can use the same map.
+    private static final Map<Character, Object> ORIGINAL_DEFINITIONS = new HashMap<>();
 
     private UniformLayoutRuntime() {}
 
-    /** Called after Gboard's native SoftKeyboardView.onLayout method returns. */
+    /** Injected after SoftKeyboardView.onLayout returns. */
     public static void afterLayout(View keyboard) {
         try {
             if (!(keyboard instanceof ViewGroup)) return;
             final ViewGroup root = (ViewGroup) keyboard;
 
             if (Boolean.TRUE.equals(APPLIED.get(root))
-                    || Boolean.TRUE.equals(PENDING.get(root))) return;
+                    || Boolean.TRUE.equals(PENDING.get(root))
+                    || Boolean.TRUE.equals(APPLYING.get(root))) {
+                return;
+            }
 
             PENDING.put(root, Boolean.TRUE);
             boolean queued = root.post(() -> {
                 PENDING.remove(root);
-                if (Boolean.TRUE.equals(APPLIED.get(root))) return;
+                if (Boolean.TRUE.equals(APPLIED.get(root))
+                        || Boolean.TRUE.equals(APPLYING.get(root))) {
+                    return;
+                }
 
+                APPLYING.put(root, Boolean.TRUE);
                 try {
-                    List<Row> rows = applyUniformLayout(root);
-                    if (rows == null) {
-                        Log.d(TAG, "Waiting for the complete 10/9/7 Latin keyboard.");
-                        return;
+                    if (applyNativeDefinitions(root)) {
+                        APPLIED.put(root, Boolean.TRUE);
                     }
-
-                    APPLIED.put(root, Boolean.TRUE);
-                    verifyAfterNextLayout(root, rows);
                 } catch (Throwable error) {
-                    Log.e(TAG, "Could not apply the uniform keyboard layout.", error);
+                    Log.e(TAG, "Could not apply the visual/action key map.", error);
+                } finally {
+                    APPLYING.remove(root);
                 }
             });
 
             if (!queued) PENDING.remove(root);
         } catch (Throwable error) {
-            Log.e(TAG, "Layout callback failed safely.", error);
+            Log.e(TAG, "Post-layout callback failed safely.", error);
         }
     }
 
-    private static List<Row> applyUniformLayout(ViewGroup root) {
+    private static boolean applyNativeDefinitions(ViewGroup root) throws Exception {
+        ArrayList<View> keyViews = new ArrayList<>();
+        collectSoftKeys(root, keyViews);
+
+        ArrayList<Row> rows = buildRows(root, keyViews);
+        if (rows == null) return false;
+
+        String[] currentRows = new String[rows.size()];
+        for (int rowIndex = 0; rowIndex < rows.size(); rowIndex++) {
+            currentRows[rowIndex] = rowLetters(rows.get(rowIndex));
+        }
+
+        // A fresh root can already contain the remapped definitions if Gboard
+        // recreated its view tree from the modified native models.
+        if (matchesRows(currentRows, TARGET_LABEL_ROWS)) {
+            Log.i(TAG, "Native key definitions are already remapped.");
+            return true;
+        }
+
+        // Do not remap a non-QWERTY language/layout or a partially built keyboard.
+        // This guarantees that the source models come from the actual QWERTY slots.
+        if (!matchesRows(currentRows, ORIGINAL_QWERTY_ROWS)) {
+            Log.d(TAG, "Waiting for the complete original QWERTY 10/9/7 layout.");
+            return false;
+        }
+
+        Map<Character, View> viewByOriginalLetter = new LinkedHashMap<>();
+        for (Row row : rows) {
+            for (View key : row.keys) {
+                char letter = readVisibleLetter(key);
+                if (viewByOriginalLetter.put(letter, key) != null) return false;
+            }
+        }
+        if (viewByOriginalLetter.size() != 26) return false;
+
+        Field definitionField = findDefinitionField(rows.get(0).keys.get(0));
+        if (definitionField == null) {
+            Log.e(TAG, "SoftKeyDef field was not found on SoftKeyView.");
+            return false;
+        }
+
+        Class<?> definitionClass = definitionField.getType();
+        Method setDefinition = findNativeSetDefinitionMethod(
+                rows.get(0).keys.get(0), definitionClass);
+        if (setDefinition == null) {
+            Log.e(TAG, "Native SoftKeyView.setSoftKeyDef method was not found.");
+            return false;
+        }
+
+        if (ORIGINAL_DEFINITIONS.isEmpty()) {
+            Map<Character, Object> captured = new HashMap<>();
+            for (Map.Entry<Character, View> entry : viewByOriginalLetter.entrySet()) {
+                Object definition = definitionField.get(entry.getValue());
+                if (definition == null || !definitionClass.isInstance(definition)) {
+                    Log.e(TAG, "A native key has no valid SoftKeyDef: " + entry.getKey());
+                    return false;
+                }
+                captured.put(entry.getKey(), definition);
+            }
+            if (captured.size() != 26) return false;
+            ORIGINAL_DEFINITIONS.putAll(captured);
+        }
+
+        if (ORIGINAL_DEFINITIONS.size() != 26) {
+            Log.e(TAG, "The original QWERTY definitions are incomplete.");
+            return false;
+        }
+
+        // Capture the current model for every slot before changing anything.
+        // This lets the operation roll back if a native setter rejects a key.
+        LinkedHashMap<View, Object> previousDefinitions = new LinkedHashMap<>();
+        LinkedHashMap<View, Object> desiredDefinitions = new LinkedHashMap<>();
+
+        for (int rowIndex = 0; rowIndex < rows.size(); rowIndex++) {
+            Row row = rows.get(rowIndex);
+            String target = TARGET_LABEL_ROWS[rowIndex];
+
+            if (row.keys.size() != target.length()) return false;
+
+            for (int column = 0; column < target.length(); column++) {
+                View physicalSlot = row.keys.get(column);
+                char desiredLetter = target.charAt(column);
+                Object desiredDefinition = ORIGINAL_DEFINITIONS.get(desiredLetter);
+                Object previousDefinition = definitionField.get(physicalSlot);
+
+                if (desiredDefinition == null || previousDefinition == null) return false;
+
+                previousDefinitions.put(physicalSlot, previousDefinition);
+                desiredDefinitions.put(physicalSlot, desiredDefinition);
+            }
+        }
+
+        ArrayList<View> changed = new ArrayList<>();
         try {
-            ArrayList<View> keyViews = new ArrayList<>();
-            collectKeys(root, keyViews);
+            for (Map.Entry<View, Object> entry : desiredDefinitions.entrySet()) {
+                View physicalSlot = entry.getKey();
+                Object desiredDefinition = entry.getValue();
+                Object previousDefinition = previousDefinitions.get(physicalSlot);
 
-            Map<Character, View> byLetter = new HashMap<>();
-            ArrayList<Row> rows = new ArrayList<>();
-            ArrayList<Integer> rowCenters = new ArrayList<>();
+                if (desiredDefinition == previousDefinition) continue;
 
-            for (View key : keyViews) {
-                String label = visibleLabel(key);
-                if (!isLatinLetter(label)) continue;
-
-                char letter = Character.toLowerCase(label.charAt(0));
-                if (byLetter.put(letter, key) != null) return null;
-
-                int centerY = centerY(key);
-                int rowIndex = closestRow(rowCenters, centerY, dp(root, 16));
-                if (rowIndex >= 0) {
-                    Row row = rows.get(rowIndex);
-                    row.slots.add(key);
-                    int count = row.slots.size();
-                    rowCenters.set(rowIndex,
-                            ((count - 1) * rowCenters.get(rowIndex) + centerY) / count);
-                } else {
-                    int insertAt = 0;
-                    while (insertAt < rowCenters.size()
-                            && rowCenters.get(insertAt) < centerY) {
-                        insertAt++;
-                    }
-                    Row row = new Row();
-                    row.slots.add(key);
-                    rows.add(insertAt, row);
-                    rowCenters.add(insertAt, centerY);
+                setDefinition.invoke(physicalSlot, desiredDefinition);
+                changed.add(physicalSlot);
+            }
+        } catch (Throwable failure) {
+            Log.e(TAG, "Native key definition update failed; restoring original models.", failure);
+            for (int i = changed.size() - 1; i >= 0; i--) {
+                View key = changed.get(i);
+                try {
+                    setDefinition.invoke(key, previousDefinitions.get(key));
+                } catch (Throwable rollbackFailure) {
+                    Log.e(TAG, "A key model could not be rolled back.", rollbackFailure);
                 }
             }
+            return false;
+        }
 
-            if (byLetter.size() != 26 || rows.size() != 3) return null;
-            for (char letter = 'a'; letter <= 'z'; letter++) {
-                if (!byLetter.containsKey(letter)) return null;
-            }
+        Log.i(TAG, "Applied visual/action mapping without moving key views: "
+                + "qfpzwglduh / asryjneio / tcxvbkm.");
+        return true;
+    }
 
-            ArrayList<Integer> measuredWidths = new ArrayList<>();
-            for (Row row : rows) {
-                Collections.sort(row.slots,
-                        Comparator.comparingInt(UniformLayoutRuntime::centerX));
-                for (View slot : row.slots) {
-                    if (slot.getWidth() > 0) measuredWidths.add(slot.getWidth());
+    private static ArrayList<Row> buildRows(View root, List<View> keys) {
+        ArrayList<Row> rows = new ArrayList<>();
+        ArrayList<Integer> centers = new ArrayList<>();
+        int tolerance = dp(root, 18);
+
+        for (View key : keys) {
+            char letter = readVisibleLetter(key);
+            if (letter == 0 || key.getWidth() <= 0 || key.getHeight() <= 0) continue;
+
+            int y = centerY(key);
+            int index = closestRow(centers, y, tolerance);
+            if (index >= 0) {
+                Row row = rows.get(index);
+                row.keys.add(key);
+                int count = row.keys.size();
+                centers.set(index, ((count - 1) * centers.get(index) + y) / count);
+            } else {
+                int insertAt = 0;
+                while (insertAt < centers.size() && centers.get(insertAt) < y) {
+                    insertAt++;
                 }
+                Row row = new Row();
+                row.keys.add(key);
+                rows.add(insertAt, row);
+                centers.add(insertAt, y);
             }
+        }
 
-            if (measuredWidths.size() != 26) return null;
-            Collections.sort(measuredWidths);
-            int equalWidth = measuredWidths.get(measuredWidths.size() / 2);
-            if (equalWidth <= 0) return null;
+        if (rows.size() != 3) return null;
 
-            final Map<View, View> replacements = new HashMap<>();
-            final Map<View, Row> destinationRows = new HashMap<>();
+        for (Row row : rows) {
+            Collections.sort(row.keys,
+                    Comparator.comparingInt(UniformLayoutRuntime::centerX));
+        }
 
-            for (int rowIndex = 0; rowIndex < rows.size(); rowIndex++) {
-                Row row = rows.get(rowIndex);
-                String wanted = TARGET_ROWS[rowIndex];
-                if (row.slots.size() != wanted.length()) return null;
-
-                row.leftMargin = medianMargin(row.slots, true);
-                row.rightMargin = medianMargin(row.slots, false);
-
-                // The center row has nine letters instead of ten. Expand only
-                // that row to use the keyboard's full horizontal width rather
-                // than leaving oversized half-key gaps at both corners.
-                row.targetWidth = equalWidth;
-                if (rowIndex == 1) {
-                    int availableWidth = root.getWidth()
-                            - root.getPaddingLeft() - root.getPaddingRight();
-                    int totalMargins = row.slots.size()
-                            * (row.leftMargin + row.rightMargin);
-                    int expandedWidth = (availableWidth - totalMargins)
-                            / row.slots.size();
-                    int maximumWidth = Math.round(equalWidth * 1.14f);
-                    if (expandedWidth > equalWidth) {
-                        row.targetWidth = Math.min(expandedWidth, maximumWidth);
-                    }
-                }
-
-                for (int column = 0; column < wanted.length(); column++) {
-                    View physicalSlot = row.slots.get(column);
-                    View nativeKey = byLetter.get(wanted.charAt(column));
-                    if (nativeKey == null) return null;
-                    replacements.put(physicalSlot, nativeKey);
-                    destinationRows.put(physicalSlot, row);
-                    row.finalKeys.add(nativeKey);
-                }
-            }
-
-            // Snapshot every affected parent and its original child parameters.
-            // A visual row may span more than one ViewGroup in Gboard's hierarchy.
-            LinkedHashMap<ViewGroup, ArrayList<ChildSlot>> snapshots = new LinkedHashMap<>();
-            for (Row row : rows) {
-                for (View slot : row.slots) {
-                    if (!(slot.getParent() instanceof ViewGroup)) return null;
-                    ViewGroup parent = (ViewGroup) slot.getParent();
-                    if (snapshots.containsKey(parent)) continue;
-
-                    ArrayList<ChildSlot> children = new ArrayList<>();
-                    for (int i = 0; i < parent.getChildCount(); i++) {
-                        View child = parent.getChildAt(i);
-                        ViewGroup.LayoutParams params = child.getLayoutParams();
-                        if (params == null) return null;
-                        children.add(new ChildSlot(child, params));
-                    }
-                    snapshots.put(parent, children);
-                }
-            }
-
-            // Detach every affected parent first. This permits native key views
-            // to move between rows without destroying Gboard's original containers.
-            for (ViewGroup parent : snapshots.keySet()) {
-                parent.removeAllViews();
-            }
-
-            for (Map.Entry<ViewGroup, ArrayList<ChildSlot>> entry : snapshots.entrySet()) {
-                ViewGroup parent = entry.getKey();
-
-                for (ChildSlot slot : entry.getValue()) {
-                    View replacement = replacements.get(slot.view);
-                    View child = replacement != null ? replacement : slot.view;
-                    ViewGroup.LayoutParams params = slot.params;
-
-                    if (replacement != null) {
-                        Row row = destinationRows.get(slot.view);
-                        params.width = row.targetWidth;
-                        // A few Gboard key subclasses report a smaller
-                        // intrinsic minimum; enforce the same physical width
-                        // so edge keys such as A and L cannot become thinner.
-                        child.setMinimumWidth(row.targetWidth);
-
-                        if (params instanceof ViewGroup.MarginLayoutParams) {
-                            ViewGroup.MarginLayoutParams margins =
-                                    (ViewGroup.MarginLayoutParams) params;
-                            margins.leftMargin = row.leftMargin;
-                            margins.rightMargin = row.rightMargin;
-                        }
-
-                        // Fixed pixel width must take precedence over the old
-                        // per-key weight, which caused narrow keys and empty gaps.
-                        if (params instanceof LinearLayout.LayoutParams) {
-                            ((LinearLayout.LayoutParams) params).weight = 0f;
-                        }
-                    }
-
-                    parent.addView(child, params);
-                }
-
-                parent.requestLayout();
-                parent.invalidate();
-            }
-
-            Log.i(TAG, "Reordered 26 native keys into qfpzwglduh / asryjneio / tcxvbkm; "
-                    + "normalized each row; expanded the nine-key center row where space permits.");
-            return rows;
-        } catch (Throwable error) {
-            Log.e(TAG, "Could not apply the native 10/9/7 keyboard layout.", error);
+        if (rows.get(0).keys.size() != 10
+                || rows.get(1).keys.size() != 9
+                || rows.get(2).keys.size() != 7) {
             return null;
         }
+        return rows;
     }
 
-    private static void verifyAfterNextLayout(ViewGroup root, List<Row> rows) {
-        if (root.getViewTreeObserver() == null
-                || !root.getViewTreeObserver().isAlive()) return;
-
-        final ViewTreeObserver observer = root.getViewTreeObserver();
-        observer.addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
-            @Override
-            public void onGlobalLayout() {
-                try {
-                    if (!observer.isAlive()) return;
-                    observer.removeOnGlobalLayoutListener(this);
-
-                    if (allRowsUniform(rows)) {
-                        Log.i(TAG, "Verified equal widths in all three native letter rows.");
-                    } else {
-                        Log.e(TAG, "The Gboard layout changed the fixed letter widths after measure.");
-                    }
-                } catch (Throwable error) {
-                    Log.e(TAG, "Post-layout width verification failed.", error);
-                }
-            }
-        });
-
-        root.requestLayout();
-    }
-
-    private static boolean allRowsUniform(List<Row> rows) {
-        for (Row row : rows) {
-            int min = Integer.MAX_VALUE;
-            int max = Integer.MIN_VALUE;
-            for (View key : row.finalKeys) {
-                int width = key.getWidth();
-                min = Math.min(min, width);
-                max = Math.max(max, width);
-            }
-            if (min <= 0 || max - min > 1) return false;
+    private static boolean matchesRows(String[] actual, String[] expected) {
+        if (actual.length != expected.length) return false;
+        for (int i = 0; i < actual.length; i++) {
+            if (!expected[i].equals(actual[i])) return false;
         }
         return true;
     }
 
-    /**
-     * Fallback for rows where weighted measurement did not yield equal pixels.
-     * The width is calculated from the measured row width after accounting for
-     * parent padding, non-letter children, and every child's horizontal margins.
-     */
-    private static int medianMargin(List<View> slots, boolean left) {
-        ArrayList<Integer> values = new ArrayList<>();
-        for (View view : slots) {
-            ViewGroup.LayoutParams params = view.getLayoutParams();
-            int value = 0;
-            if (params instanceof ViewGroup.MarginLayoutParams) {
-                ViewGroup.MarginLayoutParams margins = (ViewGroup.MarginLayoutParams) params;
-                value = left ? margins.leftMargin : margins.rightMargin;
-            }
-            values.add(value);
+    private static String rowLetters(Row row) {
+        StringBuilder result = new StringBuilder(row.keys.size());
+        for (View key : row.keys) {
+            char letter = readVisibleLetter(key);
+            if (letter == 0) return "";
+            result.append(letter);
         }
-        Collections.sort(values);
-        return values.get(values.size() / 2);
+        return result.toString();
     }
 
-    private static int closestRow(List<Integer> centers, int y, int tolerance) {
-        int best = -1;
-        int distance = Integer.MAX_VALUE;
-        for (int i = 0; i < centers.size(); i++) {
-            int current = Math.abs(centers.get(i) - y);
-            if (current <= tolerance && current < distance) {
-                best = i;
-                distance = current;
-            }
-        }
-        return best;
-    }
-
-    private static void collectKeys(View view, List<View> result) {
+    private static void collectSoftKeys(View view, List<View> result) {
         if (view == null) return;
-        if (isSoftKey(view)) {
+
+        if (isSoftKeyView(view)) {
             if (view.getVisibility() == View.VISIBLE) result.add(view);
             return;
         }
-        if (!(view instanceof ViewGroup)) return;
 
-        ViewGroup group = (ViewGroup) view;
-        for (int i = 0; i < group.getChildCount(); i++) {
-            collectKeys(group.getChildAt(i), result);
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                collectSoftKeys(group.getChildAt(i), result);
+            }
         }
     }
 
-    private static boolean isSoftKey(View view) {
+    private static boolean isSoftKeyView(View view) {
         for (Class<?> type = view.getClass(); type != null; type = type.getSuperclass()) {
-            if (KEY_CLASS.equals(type.getName())) return true;
+            if (SOFT_KEY_CLASS.equals(type.getName())) return true;
         }
         return false;
     }
 
-    private static boolean isLatinLetter(String value) {
-        if (TextUtils.isEmpty(value) || value.trim().length() != 1) return false;
-        char c = Character.toLowerCase(value.trim().charAt(0));
-        return c >= 'a' && c <= 'z';
+    private static char readVisibleLetter(View key) {
+        String visible = findLetterText(key);
+        if (visible == null || visible.length() != 1) return 0;
+        char letter = Character.toLowerCase(visible.charAt(0));
+        return letter >= 'a' && letter <= 'z' ? letter : 0;
     }
 
-    private static String visibleLabel(View view) {
-        String childText = findText(view);
-        if (!TextUtils.isEmpty(childText)) return childText.trim();
-
-        try {
-            CharSequence description = view.getContentDescription();
-            if (!TextUtils.isEmpty(description)) return description.toString().trim();
-            Object tag = view.getTag();
-            if (tag instanceof CharSequence && !TextUtils.isEmpty((CharSequence) tag)) {
-                return tag.toString().trim();
-            }
-        } catch (Throwable ignored) {}
-        return "";
-    }
-
-    private static String findText(View view) {
+    private static String findLetterText(View view) {
         try {
             if (view instanceof TextView) {
                 CharSequence text = ((TextView) view).getText();
-                if (!TextUtils.isEmpty(text)) return text.toString();
+                if (text != null) {
+                    String value = text.toString().trim();
+                    if (value.length() == 1) {
+                        char c = Character.toLowerCase(value.charAt(0));
+                        if (c >= 'a' && c <= 'z') return value;
+                    }
+                }
             }
+
             if (view instanceof ViewGroup) {
                 ViewGroup group = (ViewGroup) view;
                 for (int i = 0; i < group.getChildCount(); i++) {
-                    String text = findText(group.getChildAt(i));
-                    if (!TextUtils.isEmpty(text)) return text;
+                    String value = findLetterText(group.getChildAt(i));
+                    if (value != null) return value;
+                }
+            }
+
+            CharSequence description = view.getContentDescription();
+            if (description != null) {
+                String value = description.toString().trim();
+                if (value.length() == 1) {
+                    char c = Character.toLowerCase(value.charAt(0));
+                    if (c >= 'a' && c <= 'z') return value;
                 }
             }
         } catch (Throwable ignored) {}
         return null;
+    }
+
+    private static Field findDefinitionField(View key) {
+        for (Class<?> type = key.getClass(); type != null; type = type.getSuperclass()) {
+            for (Field field : type.getDeclaredFields()) {
+                if (!SOFT_KEY_DEF_CLASS.equals(field.getType().getName())) continue;
+                try {
+                    field.setAccessible(true);
+                    return field;
+                } catch (Throwable ignored) {}
+            }
+        }
+        return null;
+    }
+
+    private static Method findNativeSetDefinitionMethod(View key, Class<?> definitionClass) {
+        for (Class<?> type = key.getClass(); type != null; type = type.getSuperclass()) {
+            try {
+                Method method = type.getDeclaredMethod("c", definitionClass);
+                method.setAccessible(true);
+                return method;
+            } catch (NoSuchMethodException ignored) {
+                // Continue through the class hierarchy.
+            } catch (Throwable error) {
+                Log.w(TAG, "Could not access the native key-definition setter.", error);
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static int closestRow(List<Integer> centers, int y, int tolerance) {
+        int bestIndex = -1;
+        int bestDistance = Integer.MAX_VALUE;
+        for (int i = 0; i < centers.size(); i++) {
+            int distance = Math.abs(centers.get(i) - y);
+            if (distance <= tolerance && distance < bestDistance) {
+                bestIndex = i;
+                bestDistance = distance;
+            }
+        }
+        return bestIndex;
     }
 
     private static int centerX(View view) {
@@ -390,43 +395,7 @@ public final class UniformLayoutRuntime {
         return Math.round(value * view.getResources().getDisplayMetrics().density);
     }
 
-    private static ViewGroup.LayoutParams copyParams(ViewGroup.LayoutParams params) {
-        if (params instanceof LinearLayout.LayoutParams) {
-            return new LinearLayout.LayoutParams((LinearLayout.LayoutParams) params);
-        }
-        if (params instanceof ViewGroup.MarginLayoutParams) {
-            return new ViewGroup.MarginLayoutParams((ViewGroup.MarginLayoutParams) params);
-        }
-        return new ViewGroup.LayoutParams(params);
-    }
-
-    private static LinearLayout.LayoutParams asLinearParams(
-            ViewGroup.LayoutParams params, View child) {
-        if (params instanceof LinearLayout.LayoutParams) {
-            return new LinearLayout.LayoutParams((LinearLayout.LayoutParams) params);
-        }
-        if (params instanceof ViewGroup.MarginLayoutParams) {
-            return new LinearLayout.LayoutParams(
-                    (ViewGroup.MarginLayoutParams) params);
-        }
-        return new LinearLayout.LayoutParams(params.width, params.height, 1f);
-    }
-
     private static final class Row {
-        final ArrayList<View> slots = new ArrayList<>();
-        final ArrayList<View> finalKeys = new ArrayList<>();
-        int leftMargin;
-        int rightMargin;
-        int targetWidth;
-    }
-
-    private static final class ChildSlot {
-        final View view;
-        final ViewGroup.LayoutParams params;
-
-        ChildSlot(View view, ViewGroup.LayoutParams params) {
-            this.view = view;
-            this.params = params;
-        }
+        final ArrayList<View> keys = new ArrayList<>();
     }
 }
