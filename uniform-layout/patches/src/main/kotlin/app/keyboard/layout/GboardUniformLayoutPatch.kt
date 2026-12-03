@@ -49,5 +49,32 @@ val gboardQwertyVisualActionRemapPatch = bytecodePatch(
                 "invoke-static {p0}, Lapp/keyboard/layout/runtime/UniformLayoutRuntime;->afterLayout(Landroid/view/View;)V",
             )
         }
+
+        // Gboard may restore a native QWERTY SoftKeyDef while rebinding a key
+        // after touch. Intercept the setter so each physical slot always gets
+        // the custom native definition assigned to that slot.
+        val definitionSetter = Fingerprint(
+            definingClass = "Lcom/google/android/libraries/inputmethod/widgets/SoftKeyView;",
+            name = "c",
+            returnType = "V",
+            parameters = listOf(
+                "Lcom/google/android/libraries/inputmethod/metadata/SoftKeyDef;",
+            ),
+        )
+        val setterMethod = definitionSetter.method
+        val setterInstructions = setterMethod.implementation?.instructions
+            ?: error("SoftKeyView definition setter has no implementation")
+        check(setterInstructions.isNotEmpty()) {
+            "SoftKeyView definition setter is empty"
+        }
+
+        setterMethod.addInstructions(
+            0,
+            """
+                invoke-static {p0, p1}, Lapp/keyboard/layout/runtime/UniformLayoutRuntime;->remapDefinition(Landroid/view/View;Ljava/lang/Object;)Ljava/lang/Object;
+                move-result-object p1
+                check-cast p1, Lcom/google/android/libraries/inputmethod/metadata/SoftKeyDef;
+            """.trimIndent(),
+        )
     }
 }
