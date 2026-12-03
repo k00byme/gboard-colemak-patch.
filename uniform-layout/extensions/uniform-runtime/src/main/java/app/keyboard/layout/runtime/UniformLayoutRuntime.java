@@ -320,7 +320,8 @@ public final class UniformLayoutRuntime {
     }
 
     private static SparseArray<?> readSoftKeyViews(View root) throws Exception {
-        Object value = readField(root, "E");
+        // F is the native SparseArray<Int, SoftKeyView> used by SoftKeyboardView.L().
+        Object value = readField(root, "F");
         return value instanceof SparseArray ? (SparseArray<?>) value : null;
     }
 
