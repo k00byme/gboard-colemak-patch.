@@ -1,5 +1,5 @@
 extension {
-    name = "extensions/uniform-runtime/uniform-runtime.mpe"
+    name = "extensions/uniform-runtime/visual-runtime.mpe"
 }
 
 android {
