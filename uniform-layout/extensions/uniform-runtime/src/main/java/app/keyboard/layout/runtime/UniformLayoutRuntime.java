@@ -143,6 +143,23 @@ public final class UniformLayoutRuntime {
                 row.leftMargin = medianMargin(row.slots, true);
                 row.rightMargin = medianMargin(row.slots, false);
 
+                // The center row has nine letters instead of ten. Expand only
+                // that row to use the keyboard's full horizontal width rather
+                // than leaving oversized half-key gaps at both corners.
+                row.targetWidth = equalWidth;
+                if (rowIndex == 1) {
+                    int availableWidth = root.getWidth()
+                            - root.getPaddingLeft() - root.getPaddingRight();
+                    int totalMargins = row.slots.size()
+                            * (row.leftMargin + row.rightMargin);
+                    int expandedWidth = (availableWidth - totalMargins)
+                            / row.slots.size();
+                    int maximumWidth = Math.round(equalWidth * 1.14f);
+                    if (expandedWidth > equalWidth) {
+                        row.targetWidth = Math.min(expandedWidth, maximumWidth);
+                    }
+                }
+
                 for (int column = 0; column < wanted.length(); column++) {
                     View physicalSlot = row.slots.get(column);
                     View nativeKey = byLetter.get(wanted.charAt(column));
@@ -189,7 +206,11 @@ public final class UniformLayoutRuntime {
 
                     if (replacement != null) {
                         Row row = destinationRows.get(slot.view);
-                        params.width = equalWidth;
+                        params.width = row.targetWidth;
+                        // A few Gboard key subclasses report a smaller
+                        // intrinsic minimum; enforce the same physical width
+                        // so edge keys such as A and L cannot become thinner.
+                        child.setMinimumWidth(row.targetWidth);
 
                         if (params instanceof ViewGroup.MarginLayoutParams) {
                             ViewGroup.MarginLayoutParams margins =
@@ -213,7 +234,7 @@ public final class UniformLayoutRuntime {
             }
 
             Log.i(TAG, "Reordered 26 native keys into qfpzwglduh / asryjneio / tcxvbkm; "
-                    + "normalized every letter key to " + equalWidth + " px.");
+                    + "normalized each row; expanded the nine-key center row where space permits.");
             return rows;
         } catch (Throwable error) {
             Log.e(TAG, "Could not apply the native 10/9/7 keyboard layout.", error);
@@ -396,6 +417,7 @@ public final class UniformLayoutRuntime {
         final ArrayList<View> finalKeys = new ArrayList<>();
         int leftMargin;
         int rightMargin;
+        int targetWidth;
     }
 
     private static final class ChildSlot {
