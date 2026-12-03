@@ -1,50 +1,57 @@
-# Gboard QWERTY visual + action remap
+# Gboard QWERTY source key-mapping remap
 
-Clean, single-purpose Morphe patch for Gboard
+Single-purpose Morphe patch for Gboard
 `18.5.4.993608717-release-arm64-v8a`.
 
 ## Behavior
 
-The physical keyboard remains QWERTY. No `SoftKeyView` is detached, reordered,
-resized, assigned new layout parameters, or moved to another row.
-
-The patch captures the original native QWERTY `SoftKeyDef` objects and assigns
-those definitions to the existing physical key slots. A native definition
-contains both the displayed key label and the key's action data. Therefore the
-key displays the target letter and its native touch behavior produces that
-same letter.
+The physical keyboard keeps its original QWERTY slots, key views, widths,
+heights, and spacing. The patch changes the source `KeyMappingDef` used by
+Gboard's `SoftKeyViewsMapper`, rather than moving `SoftKeyView` instances
+or replacing definitions in the setter.
 
 Target labels in the unchanged physical slots:
 
 ```text
-Physical QWERTY: qwertyuiop / asdfghjkl / zxcvbnm
-Displayed + emitted: qfpzwglduh / asryjneio / tcxvbkm
+qfpzwglduh
+asryjneio
+tcxvbkm
 ```
 
-Examples:
-- The second physical slot remains in the original W position, but receives
-  F's native definition. It displays F and its native action produces F.
-- The third physical slot remains in the original E position, but receives
-  P's native definition. It displays P and its native action produces P.
+The mapper's per-key `qdh` state object contains all `SoftKeyDef` variants
+for that physical key. The runtime permutes those complete objects inside the
+native `KeyMappingDef` after the key views have been laid out, but before the
+first frame is drawn. Gboard then continues to resolve the active definition
+through its own mapper for each state.
 
-This replaces the native key model; it does not draw substitute letters over
-the old labels and does not inject text directly into the app.
+This is important for native behavior:
+- Lowercase and uppercase definitions remain paired with the mapped key.
+- Shift and auto-capitalization continue to use Gboard's normal state logic.
+- No `SoftKeyView` setter is intercepted.
+- There is no repeating full-keyboard refresh or cached lowercase-only key
+  definition.
+- The patch does not inject text directly into the app.
 
-## Safety checks
+## Runtime checks
 
-The runtime applies only when it detects all original QWERTY letters in the
-expected 10/9/7 rows. Numeric/symbol pages, incomplete keyboards, and other
-layouts are ignored. It verifies the native `SoftKeyDef` field and
-`SoftKeyView` setter before changing anything. If an update fails, it attempts
-to restore the original definitions.
+The runtime reads the actual visible letter keys from the native
+`SoftKeyboardView` and their physical screen positions. It only applies the
+permutation when it confirms the complete QWERTY 10/9/7 rows and a corresponding
+native mapping for all 26 letters. Numeric/symbol pages, incomplete layouts,
+and other keyboard arrangements are left untouched.
+
+If the keyboard instance already has the target rows, the transformation is
+skipped. If the validation fails, the source map is not modified.
 
 ## Target and installation
 
 - Package: `com.google.android.inputmethod.latin`
 - Version: `18.5.4.993608717-release-arm64-v8a`
 - Build/apply using the original, unmodified Gboard 18.5.4 APK/XAPK.
-- Do not build on top of an APK that still contains a previous key-position
-  reordering patch. This project contains only the slot-preserving remap.
+- Do not stack this on an APK containing an earlier physical-key reorder or
+  setter-hook experiment.
 
 CI success confirms compilation and packaging, not physical-device behavior.
-The final touch and visual result still needs testing on the target phone.
+The final check is to verify on the target phone that several taps do not
+revert the layout and that Shift, auto-capitalization, and lower/uppercase
+switching remain native.
