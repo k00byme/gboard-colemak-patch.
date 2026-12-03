@@ -1,4 +1,4 @@
-rootProject.name = "gboard-uniform-layout"
+rootProject.name = "gboard-qwerty-visual-layout"
 
 pluginManagement {
     repositories {
