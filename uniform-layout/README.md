@@ -1,35 +1,50 @@
-# Gboard Uniform Layout
+# Gboard QWERTY visual + action remap
 
-Single-purpose Morphe patch for the supplied Gboard build.
+Clean, single-purpose Morphe patch for Gboard
+`18.5.4.993608717-release-arm64-v8a`.
 
-## Exact keyboard order
+## Behavior
+
+The physical keyboard remains QWERTY. No `SoftKeyView` is detached, reordered,
+resized, assigned new layout parameters, or moved to another row.
+
+The patch captures the original native QWERTY `SoftKeyDef` objects and assigns
+those definitions to the existing physical key slots. A native definition
+contains both the displayed key label and the key's action data. Therefore the
+key displays the target letter and its native touch behavior produces that
+same letter.
+
+Target labels in the unchanged physical slots:
 
 ```text
-qfpzwglduh
-asryjneio
-tcxvbkm
+Physical QWERTY: qwertyuiop / asdfghjkl / zxcvbnm
+Displayed + emitted: qfpzwglduh / asryjneio / tcxvbkm
 ```
 
-## Scope
+Examples:
+- The second physical slot remains in the original W position, but receives
+  F's native definition. It displays F and its native action produces F.
+- The third physical slot remains in the original E position, but receives
+  P's native definition. It displays P and its native action produces P.
 
-- Reorders the existing 26 native Latin letter-key views.
-- Uses equal layout weight for every letter in a row.
-- Standardizes the horizontal margins within each letter row.
-- Verifies measured key widths after layout.
-- Falls back to a calculated fixed width if weighted measurement is not uniform.
-- Preserves native key views, key actions, and non-letter keys.
+This replaces the native key model; it does not draw substitute letters over
+the old labels and does not inject text directly into the app.
 
-It does not add UI, colors, themes, key effects, sounds, custom keys, or settings.
+## Safety checks
 
-## Target
+The runtime applies only when it detects all original QWERTY letters in the
+expected 10/9/7 rows. Numeric/symbol pages, incomplete keyboards, and other
+layouts are ignored. It verifies the native `SoftKeyDef` field and
+`SoftKeyView` setter before changing anything. If an update fails, it attempts
+to restore the original definitions.
+
+## Target and installation
 
 - Package: `com.google.android.inputmethod.latin`
 - Version: `18.5.4.993608717-release-arm64-v8a`
-- Morphe bundle built with the repository's pinned Morphe Patcher dependency.
+- Build/apply using the original, unmodified Gboard 18.5.4 APK/XAPK.
+- Do not build on top of an APK that still contains a previous key-position
+  reordering patch. This project contains only the slot-preserving remap.
 
-## Verification boundary
-
-CI compilation confirms that the patch bundle builds. Visual uniformity, touch behavior, and compatibility still require testing on the target phone.
-## Runtime extension registration
-
-The runtime DEX is registered at patch-configuration scope before its injected `afterLayout` call is added. The generated Morphe patch must include and merge `uniform-runtime.mpe`; a missing runtime class at host startup makes the keyboard unusable.
+CI success confirms compilation and packaging, not physical-device behavior.
+The final touch and visual result still needs testing on the target phone.
