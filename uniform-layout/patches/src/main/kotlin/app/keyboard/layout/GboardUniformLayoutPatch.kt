@@ -5,7 +5,6 @@ import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.patch.AppTarget
 import app.morphe.patcher.patch.Compatibility
 import app.morphe.patcher.patch.bytecodePatch
-import com.android.tools.smali.dexlib2.Opcode
 
 private val gboardCompatibility = Compatibility(
     name = "Gboard",
@@ -14,67 +13,39 @@ private val gboardCompatibility = Compatibility(
 )
 
 /**
- * Leaves every native QWERTY key view in its original physical slot.
- * It swaps native SoftKeyDef models so each displayed letter keeps its native action.
+ * Remaps the source KeyMappingDef entries before the first frame is drawn.
+ *
+ * The patch does not intercept SoftKeyView setters and does not cache a
+ * particular lowercase/uppercase SoftKeyDef. It swaps the full state mapping
+ * per physical key slot so Gboard continues to resolve Shift and auto-capitalization.
  */
-val gboardQwertyVisualActionRemapPatch = bytecodePatch(
-    name = "QWERTY Slot-Preserving Visual and Action Remap",
-    description = "Preserves QWERTY positions and remaps native glyphs and key actions to qfpzwglduh / asryjneio / tcxvbkm.",
+val gboardSourceKeyMappingRemapPatch = bytecodePatch(
+    name = "QWERTY Source Key-Mapping Remap",
+    description = "Swaps complete native key-state mappings to qfpzwglduh / asryjneio / tcxvbkm while preserving physical QWERTY slots and native Shift behavior.",
     default = true,
 ) {
     compatibleWith(gboardCompatibility)
     extendWith("extensions/uniform-runtime/uniform-runtime.mpe")
 
     execute {
-        val keyboardLayout = Fingerprint(
-            definingClass = "Lcom/google/android/libraries/inputmethod/widgets/SoftKeyboardView;",
-            name = "onLayout",
+        // SoftKeyViewsMapper.updateSoftKeyViews(long). The mapper owns the
+        // KeyMappingDef and receives the active state before updating views.
+        // The runtime registers a one-shot pre-draw transform on its root view.
+        val updateSoftKeyViews = Fingerprint(
+            definingClass = "Lpmz;",
+            name = "f",
             returnType = "V",
-            parameters = listOf("Z", "I", "I", "I", "I"),
+            parameters = listOf("J"),
         )
 
-        val method = keyboardLayout.method
-        val instructions = method.implementation?.instructions
-            ?: error("SoftKeyboardView.onLayout has no implementation")
-
-        val returns = instructions.mapIndexedNotNull { index, instruction ->
-            if (instruction.opcode == Opcode.RETURN_VOID) index else null
-        }.asReversed()
-
-        check(returns.isNotEmpty()) { "SoftKeyboardView.onLayout return point not found" }
-
-        for (index in returns) {
-            method.addInstructions(
-                index,
-                "invoke-static {p0}, Lapp/keyboard/layout/runtime/UniformLayoutRuntime;->afterLayout(Landroid/view/View;)V",
-            )
+        val method = updateSoftKeyViews.method
+        check(method.implementation != null) {
+            "SoftKeyViewsMapper.updateSoftKeyViews has no implementation"
         }
 
-        // Gboard may restore a native QWERTY SoftKeyDef while rebinding a key
-        // after touch. Intercept the setter so each physical slot always gets
-        // the custom native definition assigned to that slot.
-        val definitionSetter = Fingerprint(
-            definingClass = "Lcom/google/android/libraries/inputmethod/widgets/SoftKeyView;",
-            name = "c",
-            returnType = "V",
-            parameters = listOf(
-                "Lcom/google/android/libraries/inputmethod/metadata/SoftKeyDef;",
-            ),
-        )
-        val setterMethod = definitionSetter.method
-        val setterInstructions = setterMethod.implementation?.instructions
-            ?: error("SoftKeyView definition setter has no implementation")
-        check(setterInstructions.isNotEmpty()) {
-            "SoftKeyView definition setter is empty"
-        }
-
-        setterMethod.addInstructions(
+        method.addInstructions(
             0,
-            """
-                invoke-static {p0, p1}, Lapp/keyboard/layout/runtime/UniformLayoutRuntime;->remapDefinition(Landroid/view/View;Ljava/lang/Object;)Ljava/lang/Object;
-                move-result-object p1
-                check-cast p1, Lcom/google/android/libraries/inputmethod/metadata/SoftKeyDef;
-            """.trimIndent(),
+            "invoke-static {p0}, Lapp/keyboard/layout/runtime/UniformLayoutRuntime;->onMapperStateUpdate(Ljava/lang/Object;)V",
         )
     }
 }
