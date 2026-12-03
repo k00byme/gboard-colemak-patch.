@@ -14,12 +14,12 @@ private val gboardCompatibility = Compatibility(
 )
 
 /**
- * Only changes the arrangement and dimensions of the 26 native Latin letter keys.
- * It deliberately does not add settings, colors, effects, or custom key behavior.
+ * Leaves every native QWERTY key view in its original physical slot.
+ * It swaps native SoftKeyDef models so each displayed letter keeps its native action.
  */
-val gboardUniformLayoutPatch = bytecodePatch(
-    name = "Uniform QFPZWG Keyboard Layout",
-    description = "Applies qfpzwglduh / asryjneio / tcxvbkm with equal-width native letter keys.",
+val gboardQwertyVisualActionRemapPatch = bytecodePatch(
+    name = "QWERTY Slot-Preserving Visual and Action Remap",
+    description = "Preserves QWERTY positions and remaps native glyphs and key actions to qfpzwglduh / asryjneio / tcxvbkm.",
     default = true,
 ) {
     compatibleWith(gboardCompatibility)
