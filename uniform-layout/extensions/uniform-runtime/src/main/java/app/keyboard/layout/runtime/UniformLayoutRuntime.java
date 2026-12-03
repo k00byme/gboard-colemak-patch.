@@ -45,10 +45,13 @@ public final class UniformLayoutRuntime {
 
     private static final WeakHashMap<View, Boolean> PENDING = new WeakHashMap<>();
     private static final WeakHashMap<View, Boolean> APPLYING = new WeakHashMap<>();
-    private static final WeakHashMap<View, Boolean> APPLIED = new WeakHashMap<>();
+    // For each physical key view, remember the native definition that belongs
+    // there. The native setter hook consults this map whenever Gboard rebinds a key.
+    private static final WeakHashMap<View, Object> TARGET_DEFINITIONS_BY_VIEW =
+            new WeakHashMap<>();
 
-    // SoftKeyDef instances are native immutable definitions from the original
-    // QWERTY keyboard. Cache once so new/recreated key views can use the same map.
+    // SoftKeyDef instances are native immutable definitions, indexed by glyph.
+    // The cache survives keyboard-view recreation for the lifetime of the IME process.
     private static final Map<Character, Object> ORIGINAL_DEFINITIONS = new HashMap<>();
 
     private UniformLayoutRuntime() {}
@@ -59,8 +62,7 @@ public final class UniformLayoutRuntime {
             if (!(keyboard instanceof ViewGroup)) return;
             final ViewGroup root = (ViewGroup) keyboard;
 
-            if (Boolean.TRUE.equals(APPLIED.get(root))
-                    || Boolean.TRUE.equals(PENDING.get(root))
+            if (Boolean.TRUE.equals(PENDING.get(root))
                     || Boolean.TRUE.equals(APPLYING.get(root))) {
                 return;
             }
@@ -68,16 +70,13 @@ public final class UniformLayoutRuntime {
             PENDING.put(root, Boolean.TRUE);
             boolean queued = root.post(() -> {
                 PENDING.remove(root);
-                if (Boolean.TRUE.equals(APPLIED.get(root))
-                        || Boolean.TRUE.equals(APPLYING.get(root))) {
+                if (Boolean.TRUE.equals(APPLYING.get(root))) {
                     return;
                 }
 
                 APPLYING.put(root, Boolean.TRUE);
                 try {
-                    if (applyNativeDefinitions(root)) {
-                        APPLIED.put(root, Boolean.TRUE);
-                    }
+                    applyNativeDefinitions(root);
                 } catch (Throwable error) {
                     Log.e(TAG, "Could not apply the visual/action key map.", error);
                 } finally {
@@ -103,28 +102,27 @@ public final class UniformLayoutRuntime {
             currentRows[rowIndex] = rowLetters(rows.get(rowIndex));
         }
 
-        // A fresh root can already contain the remapped definitions if Gboard
-        // recreated its view tree from the modified native models.
-        if (matchesRows(currentRows, TARGET_LABEL_ROWS)) {
-            Log.i(TAG, "Native key definitions are already remapped.");
-            return true;
-        }
-
-        // Do not remap a non-QWERTY language/layout or a partially built keyboard.
-        // This guarantees that the source models come from the actual QWERTY slots.
-        if (!matchesRows(currentRows, ORIGINAL_QWERTY_ROWS)) {
-            Log.d(TAG, "Waiting for the complete original QWERTY 10/9/7 layout.");
+        // Only touch the primary Latin QWERTY keyboard or this patch's own
+        // remapped version. Other arrangements and symbol pages are ignored.
+        boolean originalQwerty = matchesRows(currentRows, ORIGINAL_QWERTY_ROWS);
+        boolean alreadyRemapped = matchesRows(currentRows, TARGET_LABEL_ROWS);
+        if (!originalQwerty && !alreadyRemapped) {
+            Log.d(TAG, "Waiting for complete QWERTY/remapped 10/9/7 rows.");
             return false;
         }
 
-        Map<Character, View> viewByOriginalLetter = new LinkedHashMap<>();
+        Map<Character, View> viewByLetter = new LinkedHashMap<>();
         for (Row row : rows) {
             for (View key : row.keys) {
                 char letter = readVisibleLetter(key);
-                if (viewByOriginalLetter.put(letter, key) != null) return false;
+                if (letter == 0 || viewByLetter.put(letter, key) != null) return false;
             }
         }
-        if (viewByOriginalLetter.size() != 26) return false;
+
+        if (viewByLetter.size() != 26) return false;
+        for (char letter = 'a'; letter <= 'z'; letter++) {
+            if (!viewByLetter.containsKey(letter)) return false;
+        }
 
         Field definitionField = findDefinitionField(rows.get(0).keys.get(0));
         if (definitionField == null) {
@@ -140,9 +138,12 @@ public final class UniformLayoutRuntime {
             return false;
         }
 
+        // Capture definitions by their own visible glyph. This works both before
+        // the first remap (QWERTY is shown) and after the IME recreates its views
+        // with this patch already active (the remapped alphabet is shown).
         if (ORIGINAL_DEFINITIONS.isEmpty()) {
             Map<Character, Object> captured = new HashMap<>();
-            for (Map.Entry<Character, View> entry : viewByOriginalLetter.entrySet()) {
+            for (Map.Entry<Character, View> entry : viewByLetter.entrySet()) {
                 Object definition = definitionField.get(entry.getValue());
                 if (definition == null || !definitionClass.isInstance(definition)) {
                     Log.e(TAG, "A native key has no valid SoftKeyDef: " + entry.getKey());
@@ -155,51 +156,50 @@ public final class UniformLayoutRuntime {
         }
 
         if (ORIGINAL_DEFINITIONS.size() != 26) {
-            Log.e(TAG, "The original QWERTY definitions are incomplete.");
+            Log.e(TAG, "The native key-definition cache is incomplete.");
             return false;
         }
 
-        // Capture the current model for every slot before changing anything.
-        // This lets the operation roll back if a native setter rejects a key.
+        // Rebuild the per-view binding on every keyboard layout. This is
+        // essential because Gboard may destroy/recreate SoftKeyView instances.
+        ArrayList<View> changed = new ArrayList<>();
         LinkedHashMap<View, Object> previousDefinitions = new LinkedHashMap<>();
-        LinkedHashMap<View, Object> desiredDefinitions = new LinkedHashMap<>();
 
         for (int rowIndex = 0; rowIndex < rows.size(); rowIndex++) {
             Row row = rows.get(rowIndex);
-            String target = TARGET_LABEL_ROWS[rowIndex];
+            String wanted = TARGET_LABEL_ROWS[rowIndex];
 
-            if (row.keys.size() != target.length()) return false;
+            if (row.keys.size() != wanted.length()) return false;
 
-            for (int column = 0; column < target.length(); column++) {
+            for (int column = 0; column < wanted.length(); column++) {
                 View physicalSlot = row.keys.get(column);
-                char desiredLetter = target.charAt(column);
-                Object desiredDefinition = ORIGINAL_DEFINITIONS.get(desiredLetter);
-                Object previousDefinition = definitionField.get(physicalSlot);
+                Object wantedDefinition = ORIGINAL_DEFINITIONS.get(wanted.charAt(column));
+                Object currentDefinition = definitionField.get(physicalSlot);
 
-                if (desiredDefinition == null || previousDefinition == null) return false;
+                if (wantedDefinition == null || currentDefinition == null) return false;
 
-                previousDefinitions.put(physicalSlot, previousDefinition);
-                desiredDefinitions.put(physicalSlot, desiredDefinition);
+                TARGET_DEFINITIONS_BY_VIEW.put(physicalSlot, wantedDefinition);
+                previousDefinitions.put(physicalSlot, currentDefinition);
             }
         }
 
-        ArrayList<View> changed = new ArrayList<>();
+        // The setter hook below also enforces TARGET_DEFINITIONS_BY_VIEW.
+        // Calling the native setter here keeps Gboard's own rendering/state logic.
         try {
-            for (Map.Entry<View, Object> entry : desiredDefinitions.entrySet()) {
-                View physicalSlot = entry.getKey();
-                Object desiredDefinition = entry.getValue();
-                Object previousDefinition = previousDefinitions.get(physicalSlot);
+            for (Map.Entry<View, Object> entry : previousDefinitions.entrySet()) {
+                View key = entry.getKey();
+                Object wantedDefinition = TARGET_DEFINITIONS_BY_VIEW.get(key);
+                if (entry.getValue() == wantedDefinition) continue;
 
-                if (desiredDefinition == previousDefinition) continue;
-
-                setDefinition.invoke(physicalSlot, desiredDefinition);
-                changed.add(physicalSlot);
+                setDefinition.invoke(key, wantedDefinition);
+                changed.add(key);
             }
         } catch (Throwable failure) {
-            Log.e(TAG, "Native key definition update failed; restoring original models.", failure);
+            Log.e(TAG, "Native key definition update failed; restoring previous models.", failure);
             for (int i = changed.size() - 1; i >= 0; i--) {
                 View key = changed.get(i);
                 try {
+                    TARGET_DEFINITIONS_BY_VIEW.put(key, previousDefinitions.get(key));
                     setDefinition.invoke(key, previousDefinitions.get(key));
                 } catch (Throwable rollbackFailure) {
                     Log.e(TAG, "A key model could not be rolled back.", rollbackFailure);
@@ -208,9 +208,26 @@ public final class UniformLayoutRuntime {
             return false;
         }
 
-        Log.i(TAG, "Applied visual/action mapping without moving key views: "
+        Log.i(TAG, "Persistent native mapping active for physical QWERTY slots: "
                 + "qfpzwglduh / asryjneio / tcxvbkm.");
         return true;
+    }
+
+    /**
+     * Called at the start of the native SoftKeyView definition setter.
+     * Gboard sometimes reassigns an original QWERTY definition after a key tap.
+     * Returning the per-view target prevents that native rebind from undoing
+     * the visual and action remap.
+     */
+    public static Object remapDefinition(View key, Object requestedDefinition) {
+        try {
+            if (key == null) return requestedDefinition;
+            Object wanted = TARGET_DEFINITIONS_BY_VIEW.get(key);
+            return wanted != null ? wanted : requestedDefinition;
+        } catch (Throwable error) {
+            Log.w(TAG, "Could not enforce the persistent key definition.", error);
+            return requestedDefinition;
+        }
     }
 
     private static ArrayList<Row> buildRows(View root, List<View> keys) {
