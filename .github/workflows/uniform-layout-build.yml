@@ -7,7 +7,7 @@ on:
       - "uniform-layout/**"
       - ".github/workflows/uniform-layout-build.yml"
   pull_request:
-    branches: [rewrite/uniform-layout-clean]
+    branches: [rewrite/qwerty-visual-only]
   workflow_dispatch:
 
 permissions:
