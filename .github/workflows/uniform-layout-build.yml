@@ -1,8 +1,8 @@
-name: Build Gboard Uniform Layout Morphe patch
+name: Build Gboard QWERTY Visual Layout Morphe patch
 
 on:
   push:
-    branches: [rewrite/uniform-layout-clean]
+    branches: [rewrite/qwerty-visual-only]
     paths:
       - "uniform-layout/**"
       - ".github/workflows/uniform-layout-build.yml"
@@ -27,7 +27,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "9.8.2"
-      - name: Build clean uniform-layout Morphe bundle
+      - name: Build display-only QWERTY remapping Morphe bundle
         run: gradle -p uniform-layout buildAndroid --no-daemon --console=plain --stacktrace
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -35,7 +35,7 @@ jobs:
       - name: Upload the single .mpp bundle
         uses: actions/upload-artifact@v4
         with:
-          name: gboard-uniform-qfpzwg-layout-mpp
+          name: gboard-qwerty-visual-layout-mpp
           path: uniform-layout/patches/build/libs/*.mpp
           if-no-files-found: error
           retention-days: 14
