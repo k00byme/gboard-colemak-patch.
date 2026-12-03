@@ -1,35 +1,17 @@
-# Gboard Uniform Layout
+# Gboard QWERTY Visual Remap
 
-Single-purpose Morphe patch for the supplied Gboard build.
+This patch does not move, resize, remove, or rebuild any keyboard view.
 
-## Exact keyboard order
+It keeps the native QWERTY physical rows and changes only the first visible label in each native letter key's `SoftKeyDef` metadata:
 
-```text
-qfpzwglduh
-asryjneio
-tcxvbkm
-```
+| Native QWERTY position | Visible label |
+|---|---|
+| `qwertyuiop` | `qfpzwglduh` |
+| `asdfghjkl` | `asryjneio` |
+| `zxcvbnm` | `tcxvbkm` |
 
-## Scope
+The original `SoftKeyDef` action list is passed unchanged to the replacement metadata object. Therefore, pressing a key still commits the character assigned to its original physical QWERTY position. Long-press and other actions are retained as well.
 
-- Reorders the existing 26 native Latin letter-key views.
-- Uses equal layout weight for every letter in a row.
-- Standardizes the horizontal margins within each letter row.
-- Verifies measured key widths after layout.
-- Falls back to a calculated fixed width if weighted measurement is not uniform.
-- Preserves native key views, key actions, and non-letter keys.
+Target: Gboard `18.5.4.993608717-release-arm64-v8a`.
 
-It does not add UI, colors, themes, key effects, sounds, custom keys, or settings.
-
-## Target
-
-- Package: `com.google.android.inputmethod.latin`
-- Version: `18.5.4.993608717-release-arm64-v8a`
-- Morphe bundle built with the repository's pinned Morphe Patcher dependency.
-
-## Verification boundary
-
-CI compilation confirms that the patch bundle builds. Visual uniformity, touch behavior, and compatibility still require testing on the target phone.
-## Runtime extension registration
-
-The runtime DEX is registered at patch-configuration scope before its injected `afterLayout` call is added. The generated Morphe patch must include and merge `uniform-runtime.mpe`; a missing runtime class at host startup makes the keyboard unusable.
+The runtime hooks the native `SoftKeyView.s(SoftKeyDef, long)` binding method. It does not hook keyboard layout, row containers, widths, margins, or touch handling.
