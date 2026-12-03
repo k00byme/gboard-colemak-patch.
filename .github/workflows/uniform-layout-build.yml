@@ -6,6 +6,8 @@ on:
     paths:
       - "uniform-layout/**"
       - ".github/workflows/uniform-layout-build.yml"
+  pull_request:
+    branches: [rewrite/uniform-layout-clean]
   workflow_dispatch:
 
 permissions:
