@@ -2,7 +2,7 @@ name: Build Gboard Uniform Layout Morphe patch
 
 on:
   push:
-    branches: [rewrite/uniform-layout-clean, rewrite/qwerty-visual-action-remap, rewrite/source-key-mapping-remap]
+    branches: [rewrite/uniform-layout-clean, rewrite/qwerty-visual-action-remap, rewrite/source-key-mapping-remap, feature/auto-expanding-shortcuts]
     paths:
       - "uniform-layout/**"
       - ".github/workflows/uniform-layout-build.yml"
