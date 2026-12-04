@@ -31,6 +31,7 @@ public final class ShortcutExpansionRuntime {
 
     private static volatile Context applicationContext;
     private static volatile Map<String, String> shortcutCache;
+    private static volatile boolean shortcutEditorVisible;
 
     private ShortcutExpansionRuntime() {}
 
@@ -41,6 +42,7 @@ public final class ShortcutExpansionRuntime {
      */
     public static CharSequence expandBeforeCommit(Object connection, CharSequence text) {
         if (text == null) return null;
+        if (shortcutEditorVisible) return text;
 
         String commit = text.toString();
         if (commit.isEmpty() || commit.charAt(commit.length() - 1) != ' '
@@ -193,7 +195,7 @@ public final class ShortcutExpansionRuntime {
         final EditText editor = new EditText(context);
         editor.setInputType(InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_FLAG_MULTI_LINE
-                | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         editor.setGravity(Gravity.TOP | Gravity.START);
         editor.setMinLines(7);
         editor.setMaxLines(12);
@@ -211,7 +213,20 @@ public final class ShortcutExpansionRuntime {
             }
         });
         builder.setNegativeButton("Cancelar", null);
-        builder.show();
+        final AlertDialog dialog = builder.create();
+        dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override
+            public void onDismiss(DialogInterface dismissed) {
+                shortcutEditorVisible = false;
+            }
+        });
+        shortcutEditorVisible = true;
+        try {
+            dialog.show();
+        } catch (Throwable error) {
+            shortcutEditorVisible = false;
+            throw error;
+        }
     }
 
     private static String formatMappings(Map<String, String> mappings) {
