@@ -55,3 +55,14 @@ CI success confirms compilation and packaging, not physical-device behavior.
 The final check is to verify on the target phone that several taps do not
 revert the layout and that Shift, auto-capitalization, and lower/uppercase
 switching remain native.
+
+
+## Regression fix: symbols-page navigation
+
+The source-level permutation is tracked against the actual `KeyMappingDef`
+object by object identity, not against the short-lived
+`SoftKeyViewsMapper` instance. Gboard can create another mapper when the
+user returns from the symbols page while reusing the same native key mapping.
+The runtime therefore skips an already-transformed definition rather than
+permuting its entries a second time. Separate `KeyMappingDef` instances remain
+independent, and non-Latin pages are ignored.
