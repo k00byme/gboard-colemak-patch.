@@ -67,6 +67,30 @@ val gboardSourceKeyMappingRemapPatch = bytecodePatch(
             """.trimIndent(),
         )
 
+        // Native InputConnection.commitText gateway. This method receives the
+        // real editor connection and is the final point before Android inserts
+        // the text, so the runtime can query getTextBeforeCursor directly.
+        val nativeCommitText = Fingerprint(
+            definingClass = "Lpdd;",
+            name = "f",
+            returnType = "V",
+            parameters = listOf(
+                "Landroid/view/inputmethod/InputConnection;",
+                "Ljava/lang/CharSequence;",
+                "I",
+            ),
+        )
+        check(nativeCommitText.method.implementation != null) {
+            "InputConnectionUtil.commitText has no implementation"
+        }
+        nativeCommitText.method.addInstructions(
+            0,
+            """
+                invoke-static {p0, p1}, Lapp/keyboard/layout/runtime/ShortcutExpansionRuntime;->expandBeforeCommit(Ljava/lang/Object;Ljava/lang/CharSequence;)Ljava/lang/CharSequence;
+                move-result-object p1
+            """.trimIndent(),
+        )
+
         // CommonPreferenceFragment.az receives the actual PreferenceScreen after
         // the settings XML has been loaded. Restrict the runtime insertion to
         // AutoCorrectionSettingsFragment so the category appears under Text correction.
