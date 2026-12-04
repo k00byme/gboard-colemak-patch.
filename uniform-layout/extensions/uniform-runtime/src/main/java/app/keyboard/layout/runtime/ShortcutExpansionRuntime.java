@@ -167,6 +167,7 @@ public final class ShortcutExpansionRuntime {
             setPreferenceKey(enabled, ENABLED_KEY);
             setPreferenceTitle(enabled, "Ativar expansão automática");
             setPreferenceSummary(enabled, "Ligado por padrão. Expande abreviações ao pressionar espaço.");
+            installChangeListener(enabled, context);
             addPreference(category, preferenceClass, enabled);
 
             Method setChecked = findMethod(switchClass, "k", boolean.class);
@@ -189,6 +190,39 @@ public final class ShortcutExpansionRuntime {
         } catch (Throwable error) {
             Log.e(TAG, "Could not add shortcut controls to Text correction.", error);
         }
+    }
+
+    private static void installChangeListener(
+            final Object preference, final Context context) throws Exception {
+        final Class<?> listenerClass = Class.forName("chp");
+        Object listener = Proxy.newProxyInstance(
+                listenerClass.getClassLoader(),
+                new Class<?>[] { listenerClass },
+                new InvocationHandler() {
+                    @Override
+                    public Object invoke(Object proxy, Method method, Object[] args) {
+                        if ("i".equals(method.getName()) && args != null && args.length == 1) {
+                            saveExpansionEnabled(context, Boolean.TRUE.equals(args[0]));
+                            return Boolean.TRUE;
+                        }
+                        if ("hashCode".equals(method.getName())) {
+                            return System.identityHashCode(proxy);
+                        }
+                        if ("equals".equals(method.getName())) {
+                            return args != null && args.length == 1 && proxy == args[0];
+                        }
+                        if ("toString".equals(method.getName())) {
+                            return "GboardShortcutEnabledChangeListener";
+                        }
+                        return Boolean.FALSE;
+                    }
+                });
+
+        Field changeListener = findField(preference.getClass(), "n");
+        if (changeListener == null) {
+            throw new NoSuchFieldException("Preference.n (OnPreferenceChangeListener)");
+        }
+        changeListener.set(preference, listener);
     }
 
     private static void installClickListener(final Object preference, final Context context)
