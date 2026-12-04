@@ -67,20 +67,23 @@ val gboardSourceKeyMappingRemapPatch = bytecodePatch(
             """.trimIndent(),
         )
 
-        // Add the editor inside Gboard's existing Auto-correction settings page.
-        val autoCorrectionSettings = Fingerprint(
-            definingClass = "Lcom/google/android/apps/inputmethod/latin/preference/AutoCorrectionSettingsFragment;",
-            name = "ac",
+        // CommonPreferenceFragment.az receives the actual PreferenceScreen after
+        // the settings XML has been loaded. Restrict the runtime insertion to
+        // AutoCorrectionSettingsFragment so the category appears under Text correction.
+        val preferenceScreenReady = Fingerprint(
+            definingClass = "Lcom/google/android/libraries/inputmethod/preferencewidgets/CommonPreferenceFragment;",
+            name = "az",
             returnType = "V",
-            parameters = emptyList(),
+            parameters = listOf("Landroidx/preference/PreferenceScreen;"),
         )
-        check(autoCorrectionSettings.method.implementation != null) {
-            "AutoCorrectionSettingsFragment setup method has no implementation"
+        check(preferenceScreenReady.method.implementation != null) {
+            "CommonPreferenceFragment preference-screen callback has no implementation"
         }
-        // Instruction 1 is immediately after the invoke-super CommonPreferenceFragment.ac().
-        autoCorrectionSettings.method.addInstructions(
-            1,
-            "invoke-static {p0}, Lapp/keyboard/layout/runtime/ShortcutExpansionRuntime;->attachSettingsPreference(Ljava/lang/Object;)V",
+        preferenceScreenReady.method.addInstructions(
+            0,
+            """
+                invoke-static {p0, p1}, Lapp/keyboard/layout/runtime/ShortcutExpansionRuntime;->attachSettingsPreference(Ljava/lang/Object;Ljava/lang/Object;)V
+            """.trimIndent(),
         )
     }
 }
