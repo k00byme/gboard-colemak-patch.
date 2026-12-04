@@ -138,6 +138,16 @@ public final class ShortcutExpansionRuntime {
         return null;
     }
 
+    private static int trimTrailingWhitespaceStart(String value) {
+        int end = value.length();
+        while (end > 0) {
+            int codePoint = value.codePointBefore(end);
+            if (!Character.isWhitespace(codePoint) && codePoint != 0x00A0) break;
+            end -= Character.charCount(codePoint);
+        }
+        return end;
+    }
+
     /**
      * CommonPreferenceFragment.az(PreferenceScreen) is called after the XML
      * preferences are loaded. Add the controls only to Text correction.
