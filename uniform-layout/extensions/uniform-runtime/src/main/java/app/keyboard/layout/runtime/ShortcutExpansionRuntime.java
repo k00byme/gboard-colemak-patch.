@@ -337,6 +337,12 @@ public final class ShortcutExpansionRuntime {
         return getPreferenceFile(context).getBoolean(ENABLED_KEY, true);
     }
 
+    private static void saveExpansionEnabled(Context context, boolean enabled) {
+        getPreferenceFile(context).edit()
+                .putBoolean(ENABLED_KEY, enabled)
+                .apply();
+    }
+
     private static Map<String, String> getShortcuts(Context context) {
         Map<String, String> cached = shortcutCache;
         if (cached != null) return cached;
