@@ -154,7 +154,7 @@ public final class ShortcutExpansionRuntime {
             if (screen == null) return;
 
             Class<?> preferenceClass = Class.forName("androidx.preference.Preference");
-            Method findPreference = findMethod(screen.getClass(), "findPreference", String.class);
+            Method findPreference = findMethod(screen.getClass(), "findPreference", CharSequence.class);
             if (findPreference != null
                     && findPreference.invoke(screen, PREFERENCE_KEY) != null) {
                 return;
