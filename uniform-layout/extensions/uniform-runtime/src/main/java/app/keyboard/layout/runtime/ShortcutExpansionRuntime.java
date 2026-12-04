@@ -111,8 +111,27 @@ public final class ShortcutExpansionRuntime {
 
             boolean sentenceStart = isSentenceStart(sentenceContext);
             String adjusted = adjustInitialCase(expansion.trim(), sentenceStart);
-            String result = prefixToCommit + adjusted + separator;
 
+            // When the shortcut is already present before the cursor, this
+            // commit is usually only the separator. Delete that exact token
+            // from the editor before committing its expansion; otherwise the
+            // editor receives "vc você" instead of replacing "vc".
+            if (!tokenIsInCommit) {
+                if (!(connection instanceof InputConnection)) {
+                    Log.w(TAG, "Cannot safely replace shortcut: connection is not an InputConnection.");
+                    return text;
+                }
+
+                boolean deleted = ((InputConnection) connection)
+                        .deleteSurroundingText(token.length(), 0);
+                if (!deleted) {
+                    Log.w(TAG, "InputConnection refused deletion of shortcut '" + token + "'.");
+                    return text;
+                }
+                Log.i(TAG, "Deleted shortcut token '" + token + "' before expansion.");
+            }
+
+            String result = prefixToCommit + adjusted + separator;
             Log.i(TAG, "Expanded shortcut '" + token + "' to '" + adjusted + "'.");
             return result;
         } catch (Throwable error) {
