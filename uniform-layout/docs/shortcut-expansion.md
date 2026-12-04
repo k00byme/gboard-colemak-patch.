@@ -28,7 +28,7 @@ pq = porque
 
 A shortcut contains letters and digits. Up to 200 rules are accepted. Empty lines and lines beginning with `#` are ignored.
 
-Expansion is performed when a trailing space is committed. While the shortcut editor is open, expansion is suspended so the rules can be edited safely.
+Expansion is performed when a trailing space or one of the punctuation marks `,`, `.`, `!`, or `?` is committed. A space-triggered expansion keeps its trailing space. A punctuation-triggered expansion keeps the punctuation directly after the expanded phrase and does not append a space. While the shortcut editor is open, expansion is suspended so the rules can be edited safely.
 
 
 Build checkpoint: final shortcut-expansion runtime validation.

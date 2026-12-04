@@ -56,7 +56,7 @@ val gboardSourceKeyMappingRemapPatch = bytecodePatch(
  */
 val gboardShortcutExpansionPatch = bytecodePatch(
     name = "Portuguese Shortcut Expansion",
-    description = "Expands configurable abbreviations such as vc → você and dnv → de novo when a separator is typed.",
+    description = "Expands configurable abbreviations such as vc → você and dnv → de novo when space or punctuation is typed.",
     default = true,
 ) {
     compatibleWith(gboardCompatibility)

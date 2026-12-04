@@ -2,7 +2,7 @@ name: Build Gboard Uniform Layout Morphe patch
 
 on:
   push:
-    branches: [feature/auto-expanding-shortcuts]
+    branches: [feature/auto-expanding-shortcuts, feature/punctuation-shortcut-expansion-2026-12-04]
     paths:
       - "uniform-layout/**"
       - ".github/workflows/build.yml"

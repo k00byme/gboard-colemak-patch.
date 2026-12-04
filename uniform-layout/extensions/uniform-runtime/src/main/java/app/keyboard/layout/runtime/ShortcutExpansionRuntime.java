@@ -46,20 +46,51 @@ public final class ShortcutExpansionRuntime {
     private ShortcutExpansionRuntime() {}
 
     /**
-     * Called before Loxx.t(CharSequence, int) queues the native commitText.
-     * Only a single trailing ASCII space can trigger expansion.
+     * Called before the native commitText gateway.
+     *
+     * A single trailing space keeps the existing behavior. A trailing comma,
+     * period, exclamation mark, or question mark also triggers expansion;
+     * punctuation is committed immediately after the expanded phrase, with
+     * no extra space added.
      */
     public static CharSequence expandBeforeCommit(Object connection, CharSequence text) {
         if (text == null || connection == null || shortcutEditorVisible) return text;
 
         String commit = text.toString();
-        int separatorStart = trimTrailingWhitespaceStart(commit);
-        if (separatorStart == commit.length() || commit.length() - separatorStart != 1) {
-            return text;
-        }
+        if (commit.isEmpty()) return text;
 
-        String separator = commit.substring(separatorStart);
-        String commitContent = commit.substring(0, separatorStart);
+        String separator;
+        String commitContent;
+        int contentEnd = trimTrailingWhitespaceStart(commit);
+
+        if (contentEnd < commit.length()) {
+            // Preserve the original one-whitespace trigger, but give punctuation
+            // precedence when Gboard commits punctuation together with a space.
+            String trailingWhitespace = commit.substring(contentEnd);
+            int punctuationEnd = contentEnd;
+            int punctuationCodePoint = punctuationEnd > 0
+                    ? commit.codePointBefore(punctuationEnd)
+                    : -1;
+
+            if (isExpansionPunctuation(punctuationCodePoint)) {
+                int punctuationStart = punctuationEnd
+                        - Character.charCount(punctuationCodePoint);
+                separator = commit.substring(punctuationStart, punctuationEnd);
+                commitContent = commit.substring(0, punctuationStart);
+            } else {
+                if (trailingWhitespace.length() != 1) return text;
+                separator = trailingWhitespace;
+                commitContent = commit.substring(0, contentEnd);
+            }
+        } else {
+            int punctuationCodePoint = commit.codePointBefore(commit.length());
+            if (!isExpansionPunctuation(punctuationCodePoint)) return text;
+
+            int punctuationStart = commit.length()
+                    - Character.charCount(punctuationCodePoint);
+            separator = commit.substring(punctuationStart);
+            commitContent = commit.substring(0, punctuationStart);
+        }
 
         try {
             Context context = settingsContext.get();
@@ -70,7 +101,7 @@ public final class ShortcutExpansionRuntime {
             if (shortcuts.isEmpty()) return text;
 
             // Prefer the real Android InputConnection at the native commitText
-            // boundary. The older Loxx adapter remains supported as a fallback.
+            // boundary. The older Gboard adapter remains supported as a fallback.
             CharSequence rawBefore = readTextBeforeCursor(connection);
             String before = rawBefore == null ? "" : rawBefore.toString();
             int beforeEnd = trimTrailingWhitespaceStart(before);
@@ -106,16 +137,17 @@ public final class ShortcutExpansionRuntime {
             } else {
                 sentenceContext =
                         beforeWithoutTrailingSpace.substring(0, beforeTokenStart);
-                prefixToCommit = "";
+                // Usually empty (the commit contains only the separator), but
+                // preserve any prefix Gboard included in the same commit.
+                prefixToCommit = commitContent;
             }
 
             boolean sentenceStart = isSentenceStart(sentenceContext);
             String adjusted = adjustInitialCase(expansion.trim(), sentenceStart);
 
-            // When the shortcut is already present before the cursor, this
-            // commit is usually only the separator. Delete that exact token
-            // from the editor before committing its expansion; otherwise the
-            // editor receives "vc você" instead of replacing "vc".
+            // When the shortcut is already before the cursor, delete that exact
+            // token before committing the expansion. This prevents "vc você"
+            // and also replaces the token when punctuation is the trigger.
             if (!tokenIsInCommit) {
                 if (!(connection instanceof InputConnection)) {
                     Log.w(TAG, "Cannot safely replace shortcut: connection is not an InputConnection.");
@@ -131,8 +163,11 @@ public final class ShortcutExpansionRuntime {
                 Log.i(TAG, "Deleted shortcut token '" + token + "' before expansion.");
             }
 
+            // separator is exactly one space for the original trigger, or the
+            // punctuation character itself. Punctuation never gains a space.
             String result = prefixToCommit + adjusted + separator;
-            Log.i(TAG, "Expanded shortcut '" + token + "' to '" + adjusted + "'.");
+            Log.i(TAG, "Expanded shortcut '" + token + "' to '" + adjusted
+                    + "' using separator '" + separator + "'.");
             return result;
         } catch (Throwable error) {
             Log.w(TAG, "Shortcut expansion skipped; native commit remains unchanged.", error);
@@ -165,6 +200,11 @@ public final class ShortcutExpansionRuntime {
             end -= Character.charCount(codePoint);
         }
         return end;
+    }
+
+    private static boolean isExpansionPunctuation(int codePoint) {
+        return codePoint == ',' || codePoint == '.' || codePoint == '!'
+                || codePoint == '?';
     }
 
     /**
@@ -213,7 +253,7 @@ public final class ShortcutExpansionRuntime {
             Object enabled = switchClass.getConstructor(Context.class).newInstance(context);
             setPreferenceKey(enabled, ENABLED_KEY);
             setPreferenceTitle(enabled, "Ativar expansão automática");
-            setPreferenceSummary(enabled, "Ligado por padrão. Expande abreviações ao pressionar espaço.");
+            setPreferenceSummary(enabled, "Ligado por padrão. Expande abreviações ao pressionar espaço ou pontuação.");
             installChangeListener(enabled, context);
             addPreference(category, preferenceClass, enabled);
 
