@@ -19,6 +19,7 @@ import java.util.Map;
 
 /**
  * Expands user-defined Portuguese shortcuts when Gboard commits a space.
+ * The built-in layout remap runtime remains separate and unchanged.
  *
  * The existing composing region is replaced by the expanded phrase through
  * the same native commitText call. No delete/reinsert sequence is performed.
