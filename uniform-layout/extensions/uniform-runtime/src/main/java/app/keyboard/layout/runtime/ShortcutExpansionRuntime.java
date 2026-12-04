@@ -5,10 +5,11 @@ import android.content.Context;
 import android.content.DialogInterface;
 import android.content.SharedPreferences;
 import android.text.InputType;
+import android.util.Log;
 import android.view.Gravity;
 import android.widget.EditText;
 
-import java.lang.reflect.Constructor;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
@@ -18,34 +19,37 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Expands user-defined Portuguese shortcuts when Gboard commits a space.
- * The built-in layout remap runtime remains separate and unchanged.
+ * Portuguese shortcut expansion for Gboard 18.5.4.
  *
- * The existing composing region is replaced by the expanded phrase through
- * the same native commitText call. No delete/reinsert sequence is performed.
+ * The commit hook is Loxx.t(CharSequence, int), which the target DEX routes
+ * to InputConnection.commitText. Loxx.gg(int) reads the real text before
+ * the cursor through Gboard's InputConnection adapter.
+ *
+ * Settings are inserted into AutoCorrectionSettingsFragment's loaded
+ * PreferenceScreen. The Preference library in this Gboard build is R8-shrunk,
+ * so this runtime uses the actual method/field names found in its DEX.
  */
 public final class ShortcutExpansionRuntime {
     private static final String TAG = "GboardShortcutExpansion";
-    private static final String PREFS_NAME = "gboard_shortcut_expansion";
+
     private static final String PREFS_KEY = "shortcut_mappings";
     private static final String ENABLED_KEY = "shortcut_expansion_enabled";
     private static final String CATEGORY_KEY = "gboard_custom_shortcuts_category";
     private static final String MANAGE_KEY = "gboard_custom_shortcuts_manage";
 
-    private static volatile Context applicationContext;
     private static volatile Map<String, String> shortcutCache;
     private static volatile boolean shortcutEditorVisible;
+    private static volatile WeakReference<Context> settingsContext =
+            new WeakReference<>(null);
 
     private ShortcutExpansionRuntime() {}
 
     /**
-     * Called at the beginning of Loxx.t(CharSequence, int), the Gboard
-     * commitText wrapper. For all inputs except one exact ASCII space, the
-     * original CharSequence is returned unchanged.
+     * Called before Loxx.t(CharSequence, int) queues the native commitText.
+     * Only a single trailing ASCII space can trigger expansion.
      */
     public static CharSequence expandBeforeCommit(Object connection, CharSequence text) {
-        if (text == null) return null;
-        if (shortcutEditorVisible || connection == null) return text;
+        if (text == null || connection == null || shortcutEditorVisible) return text;
 
         String commit = text.toString();
         if (commit.isEmpty() || commit.charAt(commit.length() - 1) != ' '
@@ -60,9 +64,7 @@ public final class ShortcutExpansionRuntime {
             Map<String, String> shortcuts = getShortcuts(context);
             if (shortcuts.isEmpty()) return text;
 
-            // Loxx implements Gboard's InputConnection-like adapter. Its gg(int)
-            // method is the real getTextBeforeCursor bridge; field "a" is only
-            // the async dispatcher and must not be used as the editor connection.
+            // Loxx.gg(int) is the adapter's getTextBeforeCursor implementation.
             Method getBeforeCursor = findMethod(connection.getClass(), "gg", int.class);
             if (getBeforeCursor == null) return text;
 
@@ -70,8 +72,8 @@ public final class ShortcutExpansionRuntime {
             String before = rawBefore instanceof CharSequence
                     ? rawBefore.toString() : "";
 
-            // Depending on the caller, Gboard may commit only " " while the
-            // abbreviation is composing, or commit "abbr " as one sequence.
+            // Gboard can commit either only the separator (" ") or the
+            // composing word and separator together ("dnv ").
             String commitContent = commit.substring(0, commit.length() - 1);
             int commitTokenStart = lastTokenStart(commitContent);
             String tokenFromCommit = commitContent.substring(commitTokenStart);
@@ -88,11 +90,10 @@ public final class ShortcutExpansionRuntime {
 
             String sentenceContext;
             String prefixToCommit;
+
             if (tokenIsInCommit) {
                 String commitPrefix = commitContent.substring(0, commitTokenStart);
                 if (endsWithIgnoreCase(before, token)) {
-                    // The composing abbreviation is already visible before the cursor.
-                    // Keep its preceding sentence context, but don't duplicate it.
                     sentenceContext = before.substring(0, before.length() - token.length());
                     prefixToCommit = "";
                 } else {
@@ -110,102 +111,21 @@ public final class ShortcutExpansionRuntime {
             boolean sentenceStart = isSentenceStart(sentenceContext);
             String adjusted = adjustInitialCase(expansion.trim(), sentenceStart);
 
-            // Replace the current composing text through the original native commit path.
+            // Replacing the active composing text through commitText preserves
+            // Gboard's cursor handling and avoids delete/reinsert operations.
             return prefixToCommit + adjusted + " ";
         } catch (Throwable error) {
-            android.util.Log.w(TAG, "Shortcut expansion skipped; native commit is unchanged.", error);
+            Log.w(TAG, "Shortcut expansion skipped; native commit remains unchanged.", error);
             return text;
         }
     }
 
-    private static int lastTokenStart(String text) {
-        int start = text.length();
-        while (start > 0) {
-            int codePoint = text.codePointBefore(start);
-            if (!Character.isLetterOrDigit(codePoint)) break;
-            start -= Character.charCount(codePoint);
-        }
-        return start;
-    }
-
-    private static boolean endsWithIgnoreCase(String value, String suffix) {
-        if (value == null || suffix == null || suffix.length() > value.length()) return false;
-        return value.regionMatches(true, value.length() - suffix.length(), suffix, 0, suffix.length());
-    }
-
     /**
-     * Called after Gboard's native auto-correction settings preferences load.
-     * Adds one preference to the existing settings screen.
-     */
-    public static void attachSettingsPreference(final Object fragment) {
-        if (fragment == null) return;
-
-        try {
-            Context context = getFragmentContext(fragment);
-            if (context == null) context = resolveApplicationContext();
-            if (context == null) return;
-            applicationContext = context.getApplicationContext() != null
-                    ? context.getApplicationContext() : context;
-            shortcutCache = null;
-
-            Method getScreen = findMethod(fragment.getClass(), "getPreferenceScreen");
-            if (getScreen == null) return;
-            Object screen = getScreen.invoke(fragment);
-            if (screen == null) return;
-
-            Class<?> preferenceClass = Class.forName("androidx.preference.Preference");
-            Method findPreference = findMethod(screen.getClass(), "findPreference", CharSequence.class);
-            if (findPreference != null
-                    && findPreference.invoke(screen, PREFERENCE_KEY) != null) {
-                return;
-            }
-
-            Constructor<?> constructor = preferenceClass.getConstructor(Context.class);
-            Object preference = constructor.newInstance(context);
-            preferenceClass.getMethod("setKey", String.class).invoke(preference, PREFERENCE_KEY);
-            preferenceClass.getMethod("setTitle", CharSequence.class)
-                    .invoke(preference, "Atalhos de abreviações");
-            preferenceClass.getMethod("setSummary", CharSequence.class)
-                    .invoke(preference,
-                            "Edite abreviações que serão expandidas automaticamente ao pressionar espaço.");
-
-            Class<?> clickListenerClass = Class.forName(
-                    "androidx.preference.Preference$OnPreferenceClickListener");
-            Object clickListener = Proxy.newProxyInstance(
-                    clickListenerClass.getClassLoader(),
-                    new Class<?>[] { clickListenerClass },
-                    new InvocationHandler() {
-                        @Override
-                        public Object invoke(Object proxy, Method method, Object[] args) {
-                            if ("onPreferenceClick".equals(method.getName())) {
-                                openShortcutEditor(applicationContext);
-                                return Boolean.TRUE;
-                            }
-                            return Boolean.FALSE;
-                        }
-                    });
-            preferenceClass.getMethod("setOnPreferenceClickListener", clickListenerClass)
-                    .invoke(preference, clickListener);
-
-            Method addPreference = findMethod(screen.getClass(), "addPreference", preferenceClass);
-            if (addPreference == null) {
-                throw new NoSuchMethodException("PreferenceGroup.addPreference(Preference)");
-            }
-            addPreference.invoke(screen, preference);
-        } catch (Throwable error) {
-            android.util.Log.w(TAG, "Could not add the shortcut editor to Gboard settings.", error);
-        }
-    }
-
-    /**
-     * Called with the actual PreferenceScreen from CommonPreferenceFragment.az().
-     * The editor controls are inserted under Gboard > Text correction.
+     * CommonPreferenceFragment.az(PreferenceScreen) is called after the XML
+     * preferences are loaded. Add the controls only to Text correction.
      */
     public static void attachSettingsPreference(final Object fragment, Object screen) {
         if (fragment == null || screen == null) return;
-
-        // CommonPreferenceFragment is shared by many settings pages. Add this
-        // category only to the real AutoCorrectionSettingsFragment.
         if (!"com.google.android.apps.inputmethod.latin.preference.AutoCorrectionSettingsFragment"
                 .equals(fragment.getClass().getName())) {
             return;
@@ -213,111 +133,96 @@ public final class ShortcutExpansionRuntime {
 
         try {
             Context context = getFragmentContext(fragment);
-            if (context == null) return;
-            Context appContext = context.getApplicationContext();
-            applicationContext = appContext != null ? appContext : context;
-            shortcutCache = null;
+            if (context == null) {
+                Log.w(TAG, "Text correction settings context is unavailable.");
+                return;
+            }
 
-            Class<?> preferenceClass = Class.forName("androidx.preference.Preference");
-            Method findPreference = findMethod(screen.getClass(), "findPreference", String.class);
+            settingsContext = new WeakReference<>(context);
+
+            // PreferenceGroup.l(CharSequence) is findPreference in this
+            // R8-shrunk AndroidX build. Prevent duplicate insertion.
+            Method findPreference = findMethod(
+                    screen.getClass(), "l", CharSequence.class);
             if (findPreference != null
                     && findPreference.invoke(screen, CATEGORY_KEY) != null) {
                 return;
             }
 
+            Class<?> preferenceClass = Class.forName("androidx.preference.Preference");
             Class<?> categoryClass = Class.forName("androidx.preference.PreferenceCategory");
+
             Object category = categoryClass.getConstructor(Context.class).newInstance(context);
-            preferenceClass.getMethod("setKey", String.class).invoke(category, CATEGORY_KEY);
-            preferenceClass.getMethod("setTitle", CharSequence.class)
-                    .invoke(category, "Atalhos personalizados");
+            setPreferenceKey(category, CATEGORY_KEY);
+            setPreferenceTitle(category, "Atalhos personalizados");
 
-            Method addToScreen = findMethod(screen.getClass(), "addPreference", preferenceClass);
-            if (addToScreen == null) {
-                throw new NoSuchMethodException("PreferenceScreen.addPreference(Preference)");
-            }
-            addToScreen.invoke(screen, category);
+            // PreferenceGroup.an(Preference) is addPreference in this DEX.
+            addPreference(screen, preferenceClass, category);
 
-            // Expansion is ON by default; the switch is explicit and persists
-            // independently from Gboard's own correction switches.
-            Class<?> switchClass = Class.forName("androidx.preference.SwitchPreferenceCompat");
+            // SwitchPreferenceCompat inherits TwoStatePreference.k(boolean),
+            // and persists to the same package_preferences file read by this runtime.
+            Class<?> switchClass = Class.forName(
+                    "androidx.preference.SwitchPreferenceCompat");
             Object enabled = switchClass.getConstructor(Context.class).newInstance(context);
-            preferenceClass.getMethod("setKey", String.class).invoke(enabled, ENABLED_KEY);
-            preferenceClass.getMethod("setPersistent", boolean.class).invoke(enabled, false);
-            switchClass.getMethod("setChecked", boolean.class)
-                    .invoke(enabled, isExpansionEnabled(context));
-            preferenceClass.getMethod("setTitle", CharSequence.class)
-                    .invoke(enabled, "Ativar expansão automática");
-            preferenceClass.getMethod("setSummary", CharSequence.class)
-                    .invoke(enabled, "Ativado por padrão. Substitui abreviações ao pressionar espaço.");
+            setPreferenceKey(enabled, ENABLED_KEY);
+            setPreferenceTitle(enabled, "Ativar expansão automática");
+            setPreferenceSummary(enabled, "Ligado por padrão. Expande abreviações ao pressionar espaço.");
+            addPreference(category, preferenceClass, enabled);
 
-            Class<?> changeListenerClass = Class.forName(
-                    "androidx.preference.Preference$OnPreferenceChangeListener");
-            Object changeListener = Proxy.newProxyInstance(
-                    changeListenerClass.getClassLoader(),
-                    new Class<?>[] { changeListenerClass },
-                    new InvocationHandler() {
-                        @Override
-                        public Object invoke(Object proxy, Method method, Object[] args) {
-                            if ("onPreferenceChange".equals(method.getName())
-                                    && args != null && args.length > 1) {
-                                saveExpansionEnabled(context, Boolean.TRUE.equals(args[1]));
-                                return Boolean.TRUE;
-                            }
-                            return Boolean.FALSE;
-                        }
-                    });
-            preferenceClass.getMethod("setOnPreferenceChangeListener", changeListenerClass)
-                    .invoke(enabled, changeListener);
-            Method addToCategory = findMethod(category.getClass(), "addPreference", preferenceClass);
-            if (addToCategory == null) {
-                throw new NoSuchMethodException("PreferenceCategory.addPreference(Preference)");
+            Method setChecked = findMethod(switchClass, "k", boolean.class);
+            if (setChecked == null) {
+                throw new NoSuchMethodException("TwoStatePreference.k(boolean)");
             }
-            addToCategory.invoke(category, enabled);
+            setChecked.invoke(enabled, isExpansionEnabled(context));
 
+            // Use a normal Preference with its native click callback. The
+            // callback interface is Lchq; and the listener field is Preference.o.
             Object manage = preferenceClass.getConstructor(Context.class).newInstance(context);
-            preferenceClass.getMethod("setKey", String.class).invoke(manage, MANAGE_KEY);
-            preferenceClass.getMethod("setTitle", CharSequence.class)
-                    .invoke(manage, "Gerenciar abreviações");
-            preferenceClass.getMethod("setSummary", CharSequence.class)
-                    .invoke(manage, "Editar vc = você, dnv = de novo e adicionar novas regras.");
+            setPreferenceKey(manage, MANAGE_KEY);
+            setPreferenceTitle(manage, "Gerenciar abreviações");
+            setPreferenceSummary(manage, "Editar vc = você, dnv = de novo e adicionar outras regras.");
 
-            Class<?> clickListenerClass = Class.forName(
-                    "androidx.preference.Preference$OnPreferenceClickListener");
-            Object clickListener = Proxy.newProxyInstance(
-                    clickListenerClass.getClassLoader(),
-                    new Class<?>[] { clickListenerClass },
-                    new InvocationHandler() {
-                        @Override
-                        public Object invoke(Object proxy, Method method, Object[] args) {
-                            if ("onPreferenceClick".equals(method.getName())) {
-                                openShortcutEditor(context);
-                                return Boolean.TRUE;
-                            }
-                            return Boolean.FALSE;
-                        }
-                    });
-            preferenceClass.getMethod("setOnPreferenceClickListener", clickListenerClass)
-                    .invoke(manage, clickListener);
-            addToCategory.invoke(category, manage);
+            installClickListener(manage, context);
+            addPreference(category, preferenceClass, manage);
 
-            LogInfo("Shortcut settings attached to the Text correction screen.");
+            Log.i(TAG, "Shortcut controls added to Gboard > Text correction.");
         } catch (Throwable error) {
-            android.util.Log.w(TAG, "Could not add the shortcut controls to Text correction settings.", error);
+            Log.e(TAG, "Could not add shortcut controls to Text correction.", error);
         }
     }
 
-    private static boolean isExpansionEnabled(Context context) {
-        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .getBoolean(ENABLED_KEY, true);
-    }
+    private static void installClickListener(final Object preference, final Context context)
+            throws Exception {
+        final Class<?> listenerClass = Class.forName("Lchq;");
+        Object listener = Proxy.newProxyInstance(
+                listenerClass.getClassLoader(),
+                new Class<?>[] { listenerClass },
+                new InvocationHandler() {
+                    @Override
+                    public Object invoke(Object proxy, Method method, Object[] args) {
+                        if ("b".equals(method.getName())) {
+                            Context activeContext = settingsContext.get();
+                            openShortcutEditor(activeContext != null ? activeContext : context);
+                            return Boolean.TRUE;
+                        }
+                        if ("hashCode".equals(method.getName())) {
+                            return System.identityHashCode(proxy);
+                        }
+                        if ("equals".equals(method.getName())) {
+                            return args != null && args.length == 1 && proxy == args[0];
+                        }
+                        if ("toString".equals(method.getName())) {
+                            return "GboardShortcutPreferenceClickListener";
+                        }
+                        return Boolean.FALSE;
+                    }
+                });
 
-    private static void saveExpansionEnabled(Context context, boolean enabled) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit().putBoolean(ENABLED_KEY, enabled).apply();
-    }
-
-    private static void LogInfo(String message) {
-        android.util.Log.i(TAG, message);
+        Field clickListener = findField(preference.getClass(), "o");
+        if (clickListener == null) {
+            throw new NoSuchFieldException("Preference.o (OnPreferenceClickListener)");
+        }
+        clickListener.set(preference, listener);
     }
 
     private static void openShortcutEditor(final Context context) {
@@ -335,7 +240,7 @@ public final class ShortcutExpansionRuntime {
 
         AlertDialog.Builder builder = new AlertDialog.Builder(context);
         builder.setTitle("Abreviações personalizadas");
-        builder.setMessage("Uma por linha, no formato: abreviação = texto completo");
+        builder.setMessage("Uma regra por linha: abreviação = texto completo");
         builder.setView(editor);
         builder.setPositiveButton("Salvar", new DialogInterface.OnClickListener() {
             @Override
@@ -344,6 +249,7 @@ public final class ShortcutExpansionRuntime {
             }
         });
         builder.setNegativeButton("Cancelar", null);
+
         final AlertDialog dialog = builder.create();
         dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
             @Override
@@ -351,33 +257,50 @@ public final class ShortcutExpansionRuntime {
                 shortcutEditorVisible = false;
             }
         });
+
         shortcutEditorVisible = true;
         try {
             dialog.show();
         } catch (Throwable error) {
             shortcutEditorVisible = false;
-            throw error;
+            Log.e(TAG, "Could not open shortcut editor.", error);
         }
     }
 
-    private static String formatMappings(Map<String, String> mappings) {
-        StringBuilder builder = new StringBuilder();
-        for (Map.Entry<String, String> entry : mappings.entrySet()) {
-            if (builder.length() > 0) builder.append('\n');
-            builder.append(entry.getKey()).append(" = ").append(entry.getValue());
-        }
-        return builder.toString();
+    private static void setPreferenceKey(Object preference, String key) throws Exception {
+        invokePreferenceMethod(preference, "P", String.class, key);
     }
 
-    private static void saveMappings(Context context, String input) {
-        LinkedHashMap<String, String> parsed = parseMappings(input);
-        String serialized = formatMappings(parsed);
-        SharedPreferences preferences = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        preferences.edit().putString(PREFS_KEY, serialized).apply();
+    private static void setPreferenceTitle(Object preference, String title) throws Exception {
+        invokePreferenceMethod(preference, "V", CharSequence.class, title);
+    }
 
-        LinkedHashMap<String, String> combined = defaultMappings();
-        combined.putAll(parsed);
-        shortcutCache = combined;
+    private static void setPreferenceSummary(Object preference, String summary) throws Exception {
+        invokePreferenceMethod(preference, "n", CharSequence.class, summary);
+    }
+
+    private static void invokePreferenceMethod(
+            Object preference, String methodName, Class<?> parameterType, Object value)
+            throws Exception {
+        Method method = findMethod(preference.getClass(), methodName, parameterType);
+        if (method == null) {
+            throw new NoSuchMethodException(
+                    preference.getClass().getName() + "." + methodName);
+        }
+        method.invoke(preference, value);
+    }
+
+    private static void addPreference(
+            Object group, Class<?> preferenceClass, Object preference) throws Exception {
+        Method add = findMethod(group.getClass(), "an", preferenceClass);
+        if (add == null) {
+            throw new NoSuchMethodException("PreferenceGroup.an(Preference)");
+        }
+        add.invoke(group, preference);
+    }
+
+    private static boolean isExpansionEnabled(Context context) {
+        return getPreferenceFile(context).getBoolean(ENABLED_KEY, true);
     }
 
     private static Map<String, String> getShortcuts(Context context) {
@@ -387,20 +310,27 @@ public final class ShortcutExpansionRuntime {
         synchronized (ShortcutExpansionRuntime.class) {
             if (shortcutCache != null) return shortcutCache;
 
-            LinkedHashMap<String, String> combined = defaultMappings();
-            if (context != null) {
-                try {
-                    SharedPreferences preferences = context.getSharedPreferences(
-                            PREFS_NAME, Context.MODE_PRIVATE);
-                    String stored = preferences.getString(PREFS_KEY, "");
-                    combined.putAll(parseMappings(stored));
-                } catch (Throwable error) {
-                    android.util.Log.w(TAG, "Could not load saved shortcut mappings.", error);
-                }
-            }
-            shortcutCache = combined;
-            return combined;
+            String stored = getPreferenceFile(context).getString(PREFS_KEY, null);
+            shortcutCache = stored == null
+                    ? defaultMappings()
+                    : parseMappings(stored);
+            return shortcutCache;
         }
+    }
+
+    private static SharedPreferences getPreferenceFile(Context context) {
+        // Confirmed from Lcie.<init>: Gboard's AndroidX PreferenceManager uses
+        // context.getPackageName() + "_preferences".
+        return context.getSharedPreferences(
+                context.getPackageName() + "_preferences", Context.MODE_PRIVATE);
+    }
+
+    private static void saveMappings(Context context, String input) {
+        LinkedHashMap<String, String> parsed = parseMappings(input);
+        getPreferenceFile(context).edit()
+                .putString(PREFS_KEY, formatMappings(parsed))
+                .apply();
+        shortcutCache = parsed;
     }
 
     private static LinkedHashMap<String, String> defaultMappings() {
@@ -414,7 +344,7 @@ public final class ShortcutExpansionRuntime {
         LinkedHashMap<String, String> parsed = new LinkedHashMap<>();
         if (input == null || input.isEmpty()) return parsed;
 
-        String[] lines = input.split("\\r?\\n");
+        String[] lines = input.split("[;\\r\\n]+");
         for (String rawLine : lines) {
             String line = rawLine.trim();
             if (line.isEmpty() || line.startsWith("#")) continue;
@@ -433,9 +363,19 @@ public final class ShortcutExpansionRuntime {
         return parsed;
     }
 
+    private static String formatMappings(Map<String, String> mappings) {
+        StringBuilder builder = new StringBuilder();
+        for (Map.Entry<String, String> entry : mappings.entrySet()) {
+            if (builder.length() > 0) builder.append('\n');
+            builder.append(entry.getKey()).append(" = ").append(entry.getValue());
+        }
+        return builder.toString();
+    }
+
     private static boolean isValidShortcut(String shortcut) {
         if (shortcut == null || shortcut.isEmpty()) return false;
         boolean hasLetter = false;
+
         for (int offset = 0; offset < shortcut.length();) {
             int codePoint = shortcut.codePointAt(offset);
             if (!Character.isLetterOrDigit(codePoint)) return false;
@@ -443,6 +383,22 @@ public final class ShortcutExpansionRuntime {
             offset += Character.charCount(codePoint);
         }
         return hasLetter;
+    }
+
+    private static int lastTokenStart(String text) {
+        int start = text.length();
+        while (start > 0) {
+            int codePoint = text.codePointBefore(start);
+            if (!Character.isLetterOrDigit(codePoint)) break;
+            start -= Character.charCount(codePoint);
+        }
+        return start;
+    }
+
+    private static boolean endsWithIgnoreCase(String value, String suffix) {
+        if (value == null || suffix == null || suffix.length() > value.length()) return false;
+        return value.regionMatches(
+                true, value.length() - suffix.length(), suffix, 0, suffix.length());
     }
 
     private static boolean isSentenceStart(String prefix) {
@@ -473,6 +429,12 @@ public final class ShortcutExpansionRuntime {
 
     private static Context getFragmentContext(Object fragment) {
         try {
+            // CommonPreferenceFragment inherits Lad.x(), the Gboard context accessor.
+            Method getGboardContext = findMethod(fragment.getClass(), "x");
+            if (getGboardContext != null) {
+                Object context = getGboardContext.invoke(fragment);
+                if (context instanceof Context) return (Context) context;
+            }
             Method getContext = findMethod(fragment.getClass(), "getContext");
             if (getContext != null) {
                 Object context = getContext.invoke(fragment);
@@ -484,36 +446,34 @@ public final class ShortcutExpansionRuntime {
                 if (context instanceof Context) return (Context) context;
             }
         } catch (Throwable error) {
-            android.util.Log.w(TAG, "Could not get the settings context.", error);
+            Log.w(TAG, "Could not get the Text correction settings context.", error);
         }
         return null;
     }
 
     private static Context resolveApplicationContext() {
-        Context cached = applicationContext;
-        if (cached != null) return cached;
-
         try {
             Class<?> activityThread = Class.forName("android.app.ActivityThread");
-            Method currentApplication = activityThread.getDeclaredMethod("currentApplication");
+            Method currentApplication =
+                    activityThread.getDeclaredMethod("currentApplication");
             currentApplication.setAccessible(true);
             Object app = currentApplication.invoke(null);
             if (app instanceof Context) {
                 Context context = (Context) app;
                 Context appContext = context.getApplicationContext();
-                applicationContext = appContext != null ? appContext : context;
-                return applicationContext;
+                return appContext != null ? appContext : context;
             }
         } catch (Throwable error) {
-            android.util.Log.d(TAG, "Application context is not available yet.", error);
+            Log.d(TAG, "Application context is not available yet.", error);
         }
         return null;
     }
 
     private static Object readField(Object instance, String name) throws Exception {
-        if (instance == null) return null;
         Field field = findField(instance.getClass(), name);
-        if (field == null) throw new NoSuchFieldException(instance.getClass().getName() + "." + name);
+        if (field == null) {
+            throw new NoSuchFieldException(instance.getClass().getName() + "." + name);
+        }
         return field.get(instance);
     }
 
@@ -526,23 +486,24 @@ public final class ShortcutExpansionRuntime {
             } catch (NoSuchFieldException ignored) {
                 // Continue through the class hierarchy.
             } catch (Throwable error) {
-                android.util.Log.w(TAG, "Could not access field " + name, error);
+                Log.w(TAG, "Could not access field " + name, error);
                 return null;
             }
         }
         return null;
     }
 
-    private static Method findMethod(Class<?> start, String name, Class<?>... parameters) {
+    private static Method findMethod(
+            Class<?> start, String name, Class<?>... parameterTypes) {
         for (Class<?> type = start; type != null; type = type.getSuperclass()) {
             try {
-                Method method = type.getDeclaredMethod(name, parameters);
+                Method method = type.getDeclaredMethod(name, parameterTypes);
                 method.setAccessible(true);
                 return method;
             } catch (NoSuchMethodException ignored) {
                 // Continue through the class hierarchy.
             } catch (Throwable error) {
-                android.util.Log.w(TAG, "Could not access method " + name, error);
+                Log.w(TAG, "Could not access method " + name, error);
                 return null;
             }
         }
