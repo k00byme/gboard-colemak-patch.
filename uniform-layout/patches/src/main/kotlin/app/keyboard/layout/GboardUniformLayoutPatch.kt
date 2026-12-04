@@ -13,24 +13,21 @@ private val gboardCompatibility = Compatibility(
 )
 
 /**
- * Remaps the source KeyMappingDef entries before the first frame is drawn.
+ * Layout patch only.
  *
- * The patch does not intercept SoftKeyView setters and does not cache a
- * particular lowercase/uppercase SoftKeyDef. It swaps the full state mapping
- * per physical key slot so Gboard continues to resolve Shift and auto-capitalization.
+ * It remaps the complete native key-state objects while preserving the
+ * physical QWERTY key slots. Shortcut expansion is a separate Morphe patch
+ * in the same MPP, so either feature can be enabled or disabled independently.
  */
 val gboardSourceKeyMappingRemapPatch = bytecodePatch(
-    name = "Gboard Layout Remap + Shortcut Expansion",
-    description = "Preserves the remapped physical layout and adds configurable Portuguese abbreviation expansion on space.",
+    name = "QWERTY Source Key-Mapping Remap",
+    description = "Changes the native letter mapping to qfpzwglduh / asryjneio / tcxvbkm while preserving physical key positions.",
     default = true,
 ) {
     compatibleWith(gboardCompatibility)
     extendWith("extensions/uniform-runtime/uniform-runtime.mpe")
 
     execute {
-        // SoftKeyViewsMapper.updateSoftKeyViews(long). The mapper owns the
-        // KeyMappingDef and receives the active state before updating views.
-        // The runtime registers a one-shot pre-draw transform on its root view.
         val updateSoftKeyViews = Fingerprint(
             definingClass = "Lpmz;",
             name = "f",
@@ -47,29 +44,28 @@ val gboardSourceKeyMappingRemapPatch = bytecodePatch(
             0,
             "invoke-static {p0}, Lapp/keyboard/layout/runtime/UniformLayoutRuntime;->onMapperStateUpdate(Ljava/lang/Object;)V",
         )
+    }
+}
 
-        // Intercept the commitText path only to expand an exact trailing space.
-        // The runtime returns the original CharSequence for every other input.
-        val commitText = Fingerprint(
-            definingClass = "Loxx;",
-            name = "t",
-            returnType = "V",
-            parameters = listOf("Ljava/lang/CharSequence;", "I"),
-        )
-        check(commitText.method.implementation != null) {
-            "Gboard commitText wrapper has no implementation"
-        }
-        commitText.method.addInstructions(
-            0,
-            """
-                invoke-static {p0, p1}, Lapp/keyboard/layout/runtime/ShortcutExpansionRuntime;->expandBeforeCommit(Ljava/lang/Object;Ljava/lang/CharSequence;)Ljava/lang/CharSequence;
-                move-result-object p1
-            """.trimIndent(),
-        )
+/**
+ * Shortcut expansion patch only.
+ *
+ * Hooks the final Android InputConnection.commitText gateway and the
+ * Text correction PreferenceScreen. This patch does not modify the keyboard
+ * mapping or key views.
+ */
+val gboardShortcutExpansionPatch = bytecodePatch(
+    name = "Portuguese Shortcut Expansion",
+    description = "Expands configurable abbreviations such as vc → você and dnv → de novo when a separator is typed.",
+    default = true,
+) {
+    compatibleWith(gboardCompatibility)
+    extendWith("extensions/uniform-runtime/uniform-runtime.mpe")
 
-        // Native InputConnection.commitText gateway. This method receives the
-        // real editor connection and is the final point before Android inserts
-        // the text, so the runtime can query getTextBeforeCursor directly.
+    execute {
+        // Native InputConnection.commitText gateway. The runtime receives
+        // the actual editor connection so it can read and delete the exact
+        // shortcut immediately before the cursor.
         val nativeCommitText = Fingerprint(
             definingClass = "Lpdd;",
             name = "f",
@@ -91,9 +87,8 @@ val gboardSourceKeyMappingRemapPatch = bytecodePatch(
             """.trimIndent(),
         )
 
-        // CommonPreferenceFragment.az receives the actual PreferenceScreen after
-        // the settings XML has been loaded. Restrict the runtime insertion to
-        // AutoCorrectionSettingsFragment so the category appears under Text correction.
+        // Add controls to Gboard > Text correction after its preferences
+        // have been loaded. This hook is isolated from the layout patch.
         val preferenceScreenReady = Fingerprint(
             definingClass = "Lcom/google/android/libraries/inputmethod/preferencewidgets/CommonPreferenceFragment;",
             name = "az",
