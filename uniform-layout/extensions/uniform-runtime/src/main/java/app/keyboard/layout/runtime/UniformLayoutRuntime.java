@@ -201,19 +201,19 @@ public final class UniformLayoutRuntime {
         Object keyMappingDef = readField(keyboardViewDef, "h");
         if (keyMappingDef == null) return ApplyResult.NOT_READY;
 
-        // This check must be keyed by the underlying native definition rather
-        // than by Lpmz (the mapper). Gboard creates a new mapper when returning
-        // from its symbols page while often reusing the same KeyMappingDef.
-        // Without this guard, the already-permuted map can be permuted again,
-        // producing a scrambled row order.
-        if (isKeyMapTransformed(keyMappingDef)) {
-            Log.d(TAG, "This native KeyMappingDef was already remapped; skipping it.");
-            return ApplyResult.ALREADY_APPLIED;
-        }
-
         Object mappingObject = readField(keyMappingDef, "b");
         if (!(mappingObject instanceof SparseArray)) {
             return ApplyResult.NOT_TARGET_LAYOUT;
+        }
+
+        // Track the actual SparseArray, not just the KeyMappingDef wrapper:
+        // Gboard can create a new mapper or wrapper while reusing this same
+        // mutable table when navigating away from and back to the letter page.
+        // Repermuting this array composes the layout transform and scrambles
+        // the physical key order, so an already-transformed table is left alone.
+        if (isKeyMapTransformed(mappingObject)) {
+            Log.d(TAG, "This native key mapping table was already remapped; skipping it.");
+            return ApplyResult.ALREADY_APPLIED;
         }
 
         @SuppressWarnings("unchecked")
@@ -258,7 +258,7 @@ public final class UniformLayoutRuntime {
         }
 
         if (matches(visibleRows, TARGET_ROWS)) {
-            markKeyMapTransformed(keyMappingDef);
+            markKeyMapTransformed(mappingObject);
             Log.d(TAG, "This keyboard instance already uses the target source mapping.");
             return ApplyResult.ALREADY_APPLIED;
         }
@@ -330,7 +330,7 @@ public final class UniformLayoutRuntime {
             return ApplyResult.APPLIED;
         } catch (Throwable error) {
             restoreMappings(keyMappings, originalMappings);
-            unmarkKeyMapTransformed(keyMappingDef);
+            unmarkKeyMapTransformed(mappingObject);
             synchronized (COMPLETE) {
                 COMPLETE.remove(mapper);
             }
