@@ -1,18 +1,22 @@
-name: Build Gboard QGFPW Black Gray Morphe patch
+name: Build Gboard Uniform Layout Morphe patch
 
 on:
   push:
-    branches: [main]
+    branches: [feature/auto-expanding-shortcuts]
+    paths:
+      - "uniform-layout/**"
+      - ".github/workflows/build.yml"
   pull_request:
-  workflow_dispatch:
+    branches: [rewrite/source-key-mapping-remap]
 
 permissions:
   contents: read
   packages: read
 
 jobs:
-  build:
+  build-uniform-layout:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -22,15 +26,15 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "9.8.2"
-      - name: Build integrated Morphe patch bundle
-        run: gradle :patches:buildAndroid --no-daemon
+      - name: Build the integrated Morphe bundle
+        run: gradle -p uniform-layout buildAndroid --no-daemon --console=plain --stacktrace
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_ACTOR: ${{ github.actor }}
-      - name: Upload the single .mpp bundle
+      - name: Upload the MPP
         uses: actions/upload-artifact@v4
         with:
-          name: gboard-qgfpw-black-gray-mpp
-          path: patches/build/libs/*.mpp
+          name: gboard-shortcut-expansion-final-mpp
+          path: uniform-layout/patches/build/libs/*.mpp
           if-no-files-found: error
           retention-days: 14
