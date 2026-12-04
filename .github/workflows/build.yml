@@ -2,7 +2,7 @@ name: Build Gboard Shortcut Expansion MPP
 
 on:
   push:
-    branches: [ci/compile-gboard-shortcuts-mpp]
+    branches: [main]
     paths:
       - "uniform-layout/**"
       - ".github/workflows/build.yml"
