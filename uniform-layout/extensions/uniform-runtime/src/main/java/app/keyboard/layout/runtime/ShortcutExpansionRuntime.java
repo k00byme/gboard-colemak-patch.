@@ -7,6 +7,7 @@ import android.content.SharedPreferences;
 import android.text.InputType;
 import android.util.Log;
 import android.view.Gravity;
+import android.view.inputmethod.InputConnection;
 import android.widget.EditText;
 
 import java.lang.ref.WeakReference;
@@ -53,7 +54,9 @@ public final class ShortcutExpansionRuntime {
 
         String commit = text.toString();
         int separatorStart = trimTrailingWhitespaceStart(commit);
-        if (separatorStart == commit.length()) return text;
+        if (separatorStart == commit.length() || commit.length() - separatorStart != 1) {
+            return text;
+        }
 
         String separator = commit.substring(separatorStart);
         String commitContent = commit.substring(0, separatorStart);
@@ -66,33 +69,23 @@ public final class ShortcutExpansionRuntime {
             Map<String, String> shortcuts = getShortcuts(context);
             if (shortcuts.isEmpty()) return text;
 
-            // Read text through Gboard's synchronous InputConnection adapter.
-            Method getBeforeCursor = findMethod(connection.getClass(), "gg", int.class);
-            if (getBeforeCursor == null) {
-                Log.w(TAG, "InputConnection adapter has no gg(int) method.");
-                return text;
-            }
-
-            Object rawBefore = getBeforeCursor.invoke(connection, 256);
-            String before = rawBefore instanceof CharSequence
-                    ? rawBefore.toString() : "";
-
-            // Some Gboard paths send the composing word and separator together;
-            // others send only the separator. The cursor context can itself
-            // contain trailing whitespace, so trim it before finding the word.
+            // Prefer the real Android InputConnection at the native commitText
+            // boundary. The older Loxx adapter remains supported as a fallback.
+            CharSequence rawBefore = readTextBeforeCursor(connection);
+            String before = rawBefore == null ? "" : rawBefore.toString();
             int beforeEnd = trimTrailingWhitespaceStart(before);
-            int beforeTokenStart = lastTokenStart(before.substring(0, beforeEnd));
-            String tokenFromBefore = before.substring(beforeTokenStart, beforeEnd);
+            String beforeWithoutTrailingSpace = before.substring(0, beforeEnd);
+
+            int beforeTokenStart = lastTokenStart(beforeWithoutTrailingSpace);
+            String tokenFromBefore =
+                    beforeWithoutTrailingSpace.substring(beforeTokenStart);
 
             int commitTokenStart = lastTokenStart(commitContent);
             String tokenFromCommit = commitContent.substring(commitTokenStart);
-
             boolean tokenIsInCommit = !tokenFromCommit.isEmpty();
+
             String token = tokenIsInCommit ? tokenFromCommit : tokenFromBefore;
-            if (token.isEmpty()) {
-                Log.d(TAG, "No shortcut token found before separator commit.");
-                return text;
-            }
+            if (token.isEmpty()) return text;
 
             String expansion = shortcuts.get(token.toLowerCase(Locale.ROOT));
             if (expansion == null || expansion.trim().isEmpty()) return text;
@@ -102,17 +95,17 @@ public final class ShortcutExpansionRuntime {
 
             if (tokenIsInCommit) {
                 String commitPrefix = commitContent.substring(0, commitTokenStart);
-                if (!tokenFromBefore.isEmpty() && tokenFromBefore.equalsIgnoreCase(token)) {
-                    sentenceContext = before.substring(0, beforeTokenStart);
+                if (!tokenFromBefore.isEmpty()
+                        && tokenFromBefore.equalsIgnoreCase(token)) {
+                    sentenceContext =
+                            beforeWithoutTrailingSpace.substring(0, beforeTokenStart);
                 } else {
-                    sentenceContext = before;
+                    sentenceContext = beforeWithoutTrailingSpace;
                 }
-                // commitText replaces the active composing text, therefore
-                // preserve any words/punctuation preceding the shortcut in
-                // the same commit payload.
                 prefixToCommit = commitPrefix;
             } else {
-                sentenceContext = before.substring(0, beforeTokenStart);
+                sentenceContext =
+                        beforeWithoutTrailingSpace.substring(0, beforeTokenStart);
                 prefixToCommit = "";
             }
 
@@ -128,14 +121,21 @@ public final class ShortcutExpansionRuntime {
         }
     }
 
-    private static int trimTrailingWhitespaceStart(String value) {
-        int end = value.length();
-        while (end > 0) {
-            int codePoint = value.codePointBefore(end);
-            if (!Character.isWhitespace(codePoint) && codePoint != 0x00A0) break;
-            end -= Character.charCount(codePoint);
+    private static CharSequence readTextBeforeCursor(Object connection) throws Exception {
+        if (connection instanceof InputConnection) {
+            return ((InputConnection) connection).getTextBeforeCursor(256, 0);
         }
-        return end;
+
+        Method getBeforeCursor = findMethod(
+                connection.getClass(), "gg", int.class);
+        if (getBeforeCursor != null) {
+            Object value = getBeforeCursor.invoke(connection, 256);
+            return value instanceof CharSequence ? (CharSequence) value : null;
+        }
+
+        Log.w(TAG, "No supported getTextBeforeCursor method on "
+                + connection.getClass().getName());
+        return null;
     }
 
     /**
