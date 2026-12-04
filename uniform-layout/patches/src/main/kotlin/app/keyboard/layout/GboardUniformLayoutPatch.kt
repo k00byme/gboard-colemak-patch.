@@ -20,8 +20,8 @@ private val gboardCompatibility = Compatibility(
  * per physical key slot so Gboard continues to resolve Shift and auto-capitalization.
  */
 val gboardSourceKeyMappingRemapPatch = bytecodePatch(
-    name = "QWERTY Source Key-Mapping Remap",
-    description = "Swaps complete native key-state mappings to qfpzwglduh / asryjneio / tcxvbkm while preserving physical QWERTY slots and native Shift behavior.",
+    name = "Gboard Layout Remap + Shortcut Expansion",
+    description = "Preserves the remapped physical layout and adds configurable Portuguese abbreviation expansion on space.",
     default = true,
 ) {
     compatibleWith(gboardCompatibility)
@@ -46,6 +46,41 @@ val gboardSourceKeyMappingRemapPatch = bytecodePatch(
         method.addInstructions(
             0,
             "invoke-static {p0}, Lapp/keyboard/layout/runtime/UniformLayoutRuntime;->onMapperStateUpdate(Ljava/lang/Object;)V",
+        )
+
+        // Intercept the commitText path only to expand an exact trailing space.
+        // The runtime returns the original CharSequence for every other input.
+        val commitText = Fingerprint(
+            definingClass = "Loxx;",
+            name = "t",
+            returnType = "V",
+            parameters = listOf("Ljava/lang/CharSequence;", "I"),
+        )
+        check(commitText.method.implementation != null) {
+            "Gboard commitText wrapper has no implementation"
+        }
+        commitText.method.addInstructions(
+            0,
+            """
+                invoke-static {p0, p1}, Lapp/keyboard/layout/runtime/ShortcutExpansionRuntime;->expandBeforeCommit(Ljava/lang/Object;Ljava/lang/CharSequence;)Ljava/lang/CharSequence;
+                move-result-object p1
+            """.trimIndent(),
+        )
+
+        // Add the editor inside Gboard's existing Auto-correction settings page.
+        val autoCorrectionSettings = Fingerprint(
+            definingClass = "Lcom/google/android/apps/inputmethod/latin/preference/AutoCorrectionSettingsFragment;",
+            name = "ac",
+            returnType = "V",
+            parameters = emptyList(),
+        )
+        check(autoCorrectionSettings.method.implementation != null) {
+            "AutoCorrectionSettingsFragment setup method has no implementation"
+        }
+        // Instruction 1 is immediately after the invoke-super CommonPreferenceFragment.ac().
+        autoCorrectionSettings.method.addInstructions(
+            1,
+            "invoke-static {p0}, Lapp/keyboard/layout/runtime/ShortcutExpansionRuntime;->attachSettingsPreference(Ljava/lang/Object;)V",
         )
     }
 }
