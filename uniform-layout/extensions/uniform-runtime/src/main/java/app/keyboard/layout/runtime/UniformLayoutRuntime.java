@@ -315,7 +315,10 @@ public final class UniformLayoutRuntime {
             // Mark the definition before the native refresh so a secondary
             // mapper created during the same transition cannot apply the
             // permutation a second time.
-            markKeyMapTransformed(keyMappingDef);
+            // isKeyMapTransformed() checks the mutable SparseArray itself.
+            // Mark that exact same object so mapper recreation cannot apply
+            // the permutation a second time.
+            markKeyMapTransformed(mappingObject);
 
             synchronized (COMPLETE) {
                 COMPLETE.put(mapper, Boolean.TRUE);
