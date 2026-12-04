@@ -40,7 +40,13 @@ public final class ShortcutExpansionRuntime {
      * original CharSequence is returned unchanged.
      */
     public static CharSequence expandBeforeCommit(Object connection, CharSequence text) {
-        if (text == null || !" ".contentEquals(text)) return text;
+        if (text == null) return null;
+
+        String commit = text.toString();
+        if (commit.isEmpty() || commit.charAt(commit.length() - 1) != ' '
+                || (commit.length() > 1 && commit.charAt(commit.length() - 2) == ' ')) {
+            return text;
+        }
 
         try {
             Context context = resolveApplicationContext();
@@ -54,34 +60,67 @@ public final class ShortcutExpansionRuntime {
             if (getBeforeCursor == null) return text;
 
             Object rawBefore = getBeforeCursor.invoke(delegate, 256);
-            if (!(rawBefore instanceof CharSequence)) return text;
+            String before = rawBefore instanceof CharSequence
+                    ? rawBefore.toString() : "";
 
-            String before = rawBefore.toString();
-            if (before.isEmpty()) return text;
+            // Some Gboard paths commit only the separator; others commit the
+            // composing word and its trailing space together. Support both.
+            String commitContent = commit.substring(0, commit.length() - 1);
+            int commitTokenStart = lastTokenStart(commitContent);
+            String tokenFromCommit = commitContent.substring(commitTokenStart);
 
-            int tokenStart = before.length();
-            while (tokenStart > 0) {
-                int codePoint = before.codePointBefore(tokenStart);
-                if (!Character.isLetterOrDigit(codePoint)) break;
-                tokenStart -= Character.charCount(codePoint);
-            }
-            if (tokenStart == before.length()) return text;
+            int beforeTokenStart = lastTokenStart(before);
+            String tokenFromBefore = before.substring(beforeTokenStart);
 
-            String token = before.substring(tokenStart);
+            boolean tokenIsInCommit = !tokenFromCommit.isEmpty();
+            String token = tokenIsInCommit ? tokenFromCommit : tokenFromBefore;
+            if (token.isEmpty()) return text;
+
             String expansion = shortcuts.get(token.toLowerCase(Locale.ROOT));
             if (expansion == null || expansion.trim().isEmpty()) return text;
 
-            String prefix = before.substring(0, tokenStart);
-            boolean sentenceStart = isSentenceStart(prefix);
+            String sentenceContext;
+            String commitPrefix;
+            if (tokenIsInCommit) {
+                commitPrefix = commitContent.substring(0, commitTokenStart);
+                if (endsWithIgnoreCase(before, token)) {
+                    sentenceContext = before.substring(0, before.length() - token.length());
+                } else {
+                    sentenceContext = before;
+                    if (!commitPrefix.isEmpty() && !endsWithIgnoreCase(before, commitPrefix)) {
+                        sentenceContext += commitPrefix;
+                    }
+                }
+            } else {
+                commitPrefix = "";
+                sentenceContext = before.substring(0, beforeTokenStart);
+            }
+
+            boolean sentenceStart = isSentenceStart(sentenceContext);
             String adjusted = adjustInitialCase(expansion.trim(), sentenceStart);
 
-            // Committing replacement text while the abbreviation is composing
-            // replaces that composing region and inserts the original space.
-            return adjusted + " ";
+            // Replacing the composing word through the original commitText
+            // keeps Gboard's cursor handling and avoids delete/reinsert calls.
+            return commitPrefix + adjusted + " ";
         } catch (Throwable error) {
             android.util.Log.w(TAG, "Shortcut expansion skipped; native commit is unchanged.", error);
             return text;
         }
+    }
+
+    private static int lastTokenStart(String text) {
+        int start = text.length();
+        while (start > 0) {
+            int codePoint = text.codePointBefore(start);
+            if (!Character.isLetterOrDigit(codePoint)) break;
+            start -= Character.charCount(codePoint);
+        }
+        return start;
+    }
+
+    private static boolean endsWithIgnoreCase(String value, String suffix) {
+        if (value == null || suffix == null || suffix.length() > value.length()) return false;
+        return value.regionMatches(true, value.length() - suffix.length(), suffix, 0, suffix.length());
     }
 
     /**
