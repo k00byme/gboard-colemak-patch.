@@ -10,6 +10,7 @@ import android.widget.TextView;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -47,6 +48,14 @@ public final class UniformLayoutRuntime {
     // does not remain alive just because it was seen by this runtime.
     private static final WeakHashMap<Object, Boolean> PENDING = new WeakHashMap<>();
     private static final WeakHashMap<Object, Boolean> COMPLETE = new WeakHashMap<>();
+
+    // The same KeyboardViewDef/KeyMappingDef can be reused by a newly created
+    // mapper when the user returns from the symbols page. Track the actual
+    // mapping definition by identity so the permutation is never applied twice.
+    // KeyMappingDef overrides equals/hashCode, so a normal WeakHashMap would
+    // incorrectly treat separate but equal definitions as the same object.
+    private static final ArrayList<WeakReference<Object>> TRANSFORMED_KEY_MAPS =
+            new ArrayList<>();
 
     private UniformLayoutRuntime() {}
 
@@ -192,6 +201,16 @@ public final class UniformLayoutRuntime {
         Object keyMappingDef = readField(keyboardViewDef, "h");
         if (keyMappingDef == null) return ApplyResult.NOT_READY;
 
+        // This check must be keyed by the underlying native definition rather
+        // than by Lpmz (the mapper). Gboard creates a new mapper when returning
+        // from its symbols page while often reusing the same KeyMappingDef.
+        // Without this guard, the already-permuted map can be permuted again,
+        // producing a scrambled row order.
+        if (isKeyMapTransformed(keyMappingDef)) {
+            Log.d(TAG, "This native KeyMappingDef was already remapped; skipping it.");
+            return ApplyResult.ALREADY_APPLIED;
+        }
+
         Object mappingObject = readField(keyMappingDef, "b");
         if (!(mappingObject instanceof SparseArray)) {
             return ApplyResult.NOT_TARGET_LAYOUT;
@@ -239,6 +258,7 @@ public final class UniformLayoutRuntime {
         }
 
         if (matches(visibleRows, TARGET_ROWS)) {
+            markKeyMapTransformed(keyMappingDef);
             Log.d(TAG, "This keyboard instance already uses the target source mapping.");
             return ApplyResult.ALREADY_APPLIED;
         }
@@ -292,6 +312,11 @@ public final class UniformLayoutRuntime {
 
             // Set COMPLETE before calling the native mapper again. The injected
             // entry hook will therefore do nothing during this one native refresh.
+            // Mark the definition before the native refresh so a secondary
+            // mapper created during the same transition cannot apply the
+            // permutation a second time.
+            markKeyMapTransformed(keyMappingDef);
+
             synchronized (COMPLETE) {
                 COMPLETE.put(mapper, Boolean.TRUE);
             }
@@ -305,10 +330,43 @@ public final class UniformLayoutRuntime {
             return ApplyResult.APPLIED;
         } catch (Throwable error) {
             restoreMappings(keyMappings, originalMappings);
+            unmarkKeyMapTransformed(keyMappingDef);
             synchronized (COMPLETE) {
                 COMPLETE.remove(mapper);
             }
             throw error;
+        }
+    }
+
+    private static boolean isKeyMapTransformed(Object keyMappingDef) {
+        synchronized (TRANSFORMED_KEY_MAPS) {
+            for (int index = TRANSFORMED_KEY_MAPS.size() - 1; index >= 0; index--) {
+                Object candidate = TRANSFORMED_KEY_MAPS.get(index).get();
+                if (candidate == null) {
+                    TRANSFORMED_KEY_MAPS.remove(index);
+                } else if (candidate == keyMappingDef) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static void markKeyMapTransformed(Object keyMappingDef) {
+        synchronized (TRANSFORMED_KEY_MAPS) {
+            if (isKeyMapTransformed(keyMappingDef)) return;
+            TRANSFORMED_KEY_MAPS.add(new WeakReference<>(keyMappingDef));
+        }
+    }
+
+    private static void unmarkKeyMapTransformed(Object keyMappingDef) {
+        synchronized (TRANSFORMED_KEY_MAPS) {
+            for (int index = TRANSFORMED_KEY_MAPS.size() - 1; index >= 0; index--) {
+                Object candidate = TRANSFORMED_KEY_MAPS.get(index).get();
+                if (candidate == null || candidate == keyMappingDef) {
+                    TRANSFORMED_KEY_MAPS.remove(index);
+                }
+            }
         }
     }
 
