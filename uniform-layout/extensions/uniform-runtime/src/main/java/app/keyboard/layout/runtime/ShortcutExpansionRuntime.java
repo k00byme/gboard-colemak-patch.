@@ -52,38 +52,47 @@ public final class ShortcutExpansionRuntime {
         if (text == null || connection == null || shortcutEditorVisible) return text;
 
         String commit = text.toString();
-        if (commit.isEmpty() || commit.charAt(commit.length() - 1) != ' '
-                || (commit.length() > 1 && commit.charAt(commit.length() - 2) == ' ')) {
-            return text;
-        }
+        int separatorStart = trimTrailingWhitespaceStart(commit);
+        if (separatorStart == commit.length()) return text;
+
+        String separator = commit.substring(separatorStart);
+        String commitContent = commit.substring(0, separatorStart);
 
         try {
-            Context context = resolveApplicationContext();
+            Context context = settingsContext.get();
+            if (context == null) context = resolveApplicationContext();
             if (context == null || !isExpansionEnabled(context)) return text;
 
             Map<String, String> shortcuts = getShortcuts(context);
             if (shortcuts.isEmpty()) return text;
 
-            // Loxx.gg(int) is the adapter's getTextBeforeCursor implementation.
+            // Read text through Gboard's synchronous InputConnection adapter.
             Method getBeforeCursor = findMethod(connection.getClass(), "gg", int.class);
-            if (getBeforeCursor == null) return text;
+            if (getBeforeCursor == null) {
+                Log.w(TAG, "InputConnection adapter has no gg(int) method.");
+                return text;
+            }
 
             Object rawBefore = getBeforeCursor.invoke(connection, 256);
             String before = rawBefore instanceof CharSequence
                     ? rawBefore.toString() : "";
 
-            // Gboard can commit either only the separator (" ") or the
-            // composing word and separator together ("dnv ").
-            String commitContent = commit.substring(0, commit.length() - 1);
+            // Some Gboard paths send the composing word and separator together;
+            // others send only the separator. The cursor context can itself
+            // contain trailing whitespace, so trim it before finding the word.
+            int beforeEnd = trimTrailingWhitespaceStart(before);
+            int beforeTokenStart = lastTokenStart(before.substring(0, beforeEnd));
+            String tokenFromBefore = before.substring(beforeTokenStart, beforeEnd);
+
             int commitTokenStart = lastTokenStart(commitContent);
             String tokenFromCommit = commitContent.substring(commitTokenStart);
 
-            int beforeTokenStart = lastTokenStart(before);
-            String tokenFromBefore = before.substring(beforeTokenStart);
-
             boolean tokenIsInCommit = !tokenFromCommit.isEmpty();
             String token = tokenIsInCommit ? tokenFromCommit : tokenFromBefore;
-            if (token.isEmpty()) return text;
+            if (token.isEmpty()) {
+                Log.d(TAG, "No shortcut token found before separator commit.");
+                return text;
+            }
 
             String expansion = shortcuts.get(token.toLowerCase(Locale.ROOT));
             if (expansion == null || expansion.trim().isEmpty()) return text;
@@ -93,16 +102,15 @@ public final class ShortcutExpansionRuntime {
 
             if (tokenIsInCommit) {
                 String commitPrefix = commitContent.substring(0, commitTokenStart);
-                if (endsWithIgnoreCase(before, token)) {
-                    sentenceContext = before.substring(0, before.length() - token.length());
-                    prefixToCommit = "";
+                if (!tokenFromBefore.isEmpty() && tokenFromBefore.equalsIgnoreCase(token)) {
+                    sentenceContext = before.substring(0, beforeTokenStart);
                 } else {
                     sentenceContext = before;
-                    if (!commitPrefix.isEmpty() && !endsWithIgnoreCase(before, commitPrefix)) {
-                        sentenceContext += commitPrefix;
-                    }
-                    prefixToCommit = commitPrefix;
                 }
+                // commitText replaces the active composing text, therefore
+                // preserve any words/punctuation preceding the shortcut in
+                // the same commit payload.
+                prefixToCommit = commitPrefix;
             } else {
                 sentenceContext = before.substring(0, beforeTokenStart);
                 prefixToCommit = "";
@@ -110,14 +118,24 @@ public final class ShortcutExpansionRuntime {
 
             boolean sentenceStart = isSentenceStart(sentenceContext);
             String adjusted = adjustInitialCase(expansion.trim(), sentenceStart);
+            String result = prefixToCommit + adjusted + separator;
 
-            // Replacing the active composing text through commitText preserves
-            // Gboard's cursor handling and avoids delete/reinsert operations.
-            return prefixToCommit + adjusted + " ";
+            Log.i(TAG, "Expanded shortcut '" + token + "' to '" + adjusted + "'.");
+            return result;
         } catch (Throwable error) {
             Log.w(TAG, "Shortcut expansion skipped; native commit remains unchanged.", error);
             return text;
         }
+    }
+
+    private static int trimTrailingWhitespaceStart(String value) {
+        int end = value.length();
+        while (end > 0) {
+            int codePoint = value.codePointBefore(end);
+            if (!Character.isWhitespace(codePoint) && codePoint != 0x00A0) break;
+            end -= Character.charCount(codePoint);
+        }
+        return end;
     }
 
     /**
