@@ -193,7 +193,7 @@ public final class ShortcutExpansionRuntime {
 
     private static void installClickListener(final Object preference, final Context context)
             throws Exception {
-        final Class<?> listenerClass = Class.forName("Lchq");
+        final Class<?> listenerClass = Class.forName("chq");
         Object listener = Proxy.newProxyInstance(
                 listenerClass.getClassLoader(),
                 new Class<?>[] { listenerClass },
