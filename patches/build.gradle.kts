@@ -1,9 +1,9 @@
-group = "app.gboard.cafe"
+group = "app.k00byme.morphe"
 
 patches {
     about {
-        name = "Gboard QGFPW Black Gray"
-        description = "Applies the Qgfpwjlduh / Arszyneio / Tcxvbkm keyboard layout and integrated Black Gray key colors."
+        name = "K00byme Morphe Patches"
+        description = "Morphe extensions for Gboard and Game Screen Translate."
         source = "https://github.com/k00byme/gboard-colemak-patch."
         author = "k00byme"
         contact = "https://github.com/k00byme"
