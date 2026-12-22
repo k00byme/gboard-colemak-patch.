@@ -34,7 +34,7 @@ val gstAdaptivePopupPatch = bytecodePatch(
         )
 
         val method = showPopup.method
-        val instructions = method.implementation?.instructions
+        val instructions = method.implementation?.instructions?.toList()
             ?: error("FloatResult.showPopup(AITextBlock) has no implementation")
         val returnIndex = instructions.indexOfLast { it.opcode == Opcode.RETURN_VOID }
         check(returnIndex >= 0) { "FloatResult.showPopup return point not found" }
