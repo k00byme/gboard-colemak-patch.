@@ -1,4 +1,4 @@
-rootProject.name = "gboard-cafe"
+rootProject.name = "k00byme-morphe-patches"
 
 pluginManagement {
     repositories {
@@ -29,3 +29,4 @@ settings {
 
 include(":patches")
 include(":extensions:gboard-cafe")
+include(":extensions:game-screen-translate")
