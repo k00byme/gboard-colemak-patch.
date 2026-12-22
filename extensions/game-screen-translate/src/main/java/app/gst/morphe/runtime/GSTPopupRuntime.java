@@ -49,11 +49,23 @@ public final class GSTPopupRuntime {
             // only its Y position should be derived from the detected text block.
             card.post(new Runnable() {
                 @Override public void run() {
-                    ViewParent rawParent = card.getParent();
-                    if (!(rawParent instanceof ViewGroup)) return;
-                    ViewGroup parent = (ViewGroup) rawParent;
-                    placeOutsideSelection(card, parent, selected);
-                    installDrag(card, parent, selected);
+                    try {
+                        ViewParent rawParent = card.getParent();
+                        if (!(rawParent instanceof ViewGroup)) return;
+                        ViewGroup parent = (ViewGroup) rawParent;
+
+                        // OCR rectangles are in screenshot/screen coordinates.
+                        // Convert to the popup container's local coordinate space.
+                        int[] parentLocation = new int[2];
+                        parent.getLocationOnScreen(parentLocation);
+                        Rect localSelected = new Rect(selected);
+                        localSelected.offset(-parentLocation[0], -parentLocation[1]);
+
+                        placeOutsideSelection(card, parent, localSelected);
+                        installDrag(card, parent, localSelected);
+                    } catch (Throwable ignored) {
+                        // A delayed overlay callback must not crash the host app.
+                    }
                 }
             });
         } catch (Throwable ignored) {
@@ -125,6 +137,7 @@ public final class GSTPopupRuntime {
                     .getDisplayMetrics().density * 8.0f));
 
             @Override public boolean onTouch(View view, MotionEvent event) {
+                try {
                 int action = event.getActionMasked();
                 if (action == MotionEvent.ACTION_DOWN) {
                     downRawY = event.getRawY();
@@ -168,6 +181,9 @@ public final class GSTPopupRuntime {
                 }
                 if (action == MotionEvent.ACTION_CANCEL) return true;
                 return true;
+                } catch (Throwable ignored) {
+                    return false;
+                }
             }
         });
     }
