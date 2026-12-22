@@ -19,11 +19,7 @@ public final class GSTPopupRuntime {
 
     private GSTPopupRuntime() {}
 
-    /**
-     * Uses Object parameters deliberately: it avoids verifier coupling to the
-     * app's obfuscated/custom view hierarchy. All failures are contained here
-     * so a UI enhancement can never terminate the translation flow.
-     */
+    /** Keep runtime failures isolated from the host translation flow. */
     public static void apply(Object floatResult, Object textBlock) {
         try {
             Object binding = readField(floatResult, "binding");
@@ -41,20 +37,16 @@ public final class GSTPopupRuntime {
 
                 Object origin = readField(binding, "origin");
                 Object translation = readField(binding, "translation");
-                if (origin instanceof TextView) {
-                    ((TextView) origin).setTextColor(foreground);
-                }
-                if (translation instanceof TextView) {
-                    ((TextView) translation).setTextColor(foreground);
-                }
+                if (origin instanceof TextView) ((TextView) origin).setTextColor(foreground);
+                if (translation instanceof TextView) ((TextView) translation).setTextColor(foreground);
             }
 
             Object rawRect = invoke(textBlock, "getRect");
             if (!(rawRect instanceof Rect)) return;
             final Rect selected = new Rect((Rect) rawRect);
 
-            // The card is MATCH_PARENT width. It must stay at x=0; only its
-            // vertical position is anchored to the detected text rectangle.
+            // cardPopup is MATCH_PARENT width. Keep its native horizontal margins;
+            // only its Y position should be derived from the detected text block.
             card.post(new Runnable() {
                 @Override public void run() {
                     ViewParent rawParent = card.getParent();
@@ -65,7 +57,7 @@ public final class GSTPopupRuntime {
                 }
             });
         } catch (Throwable ignored) {
-            // Never let a popup enhancement crash the host app.
+            // A visual patch must never terminate the translation flow.
         }
     }
 
@@ -73,17 +65,16 @@ public final class GSTPopupRuntime {
         int alpha = Color.alpha(color);
         if (alpha == 255) return color;
         if (alpha == 0) return FALLBACK_CARD;
-
-        int red = composite(Color.red(color), alpha, Color.red(FALLBACK_CARD));
-        int green = composite(Color.green(color), alpha, Color.green(FALLBACK_CARD));
-        int blue = composite(Color.blue(color), alpha, Color.blue(FALLBACK_CARD));
-        return Color.rgb(red, green, blue);
+        return Color.rgb(
+                composite(Color.red(color), alpha, Color.red(FALLBACK_CARD)),
+                composite(Color.green(color), alpha, Color.green(FALLBACK_CARD)),
+                composite(Color.blue(color), alpha, Color.blue(FALLBACK_CARD))
+        );
     }
 
     private static void setCardColor(View card, int color) {
         try {
-            // CardView owns a rounded background drawable; View.setBackgroundColor
-            // replaces that drawable on some versions and is not the right API.
+            // CardView's own API preserves its rounded background drawable.
             Method method = card.getClass().getMethod("setCardBackgroundColor", int.class);
             method.invoke(card, color);
         } catch (Throwable ignored) {
@@ -97,39 +88,35 @@ public final class GSTPopupRuntime {
         if (cardHeight <= 0) cardHeight = card.getMeasuredHeight();
         if (parentHeight <= 0 || cardHeight <= 0) return;
 
-        int gap = Math.max(8, Math.round(card.getResources()
-                .getDisplayMetrics().density * 8.0f));
+        int gap = Math.max(8, Math.round(card.getResources().getDisplayMetrics().density * 8.0f));
         float above = selected.top - cardHeight - gap;
         float below = selected.bottom + gap;
         boolean aboveFits = above >= 0;
         boolean belowFits = below + cardHeight <= parentHeight;
 
         float y;
-        if (aboveFits && belowFits) {
-            // Prefer above so the translated text does not cover the detected
-            // source block or the area immediately below it.
-            y = above;
-        } else if (aboveFits) {
-            y = above;
-        } else if (belowFits) {
-            y = below;
-        } else {
-            // On short screens, use the side with more available vertical room.
+        if (aboveFits && belowFits) y = above;
+        else if (aboveFits) y = above;
+        else if (belowFits) y = below;
+        else {
             int roomAbove = selected.top;
             int roomBelow = parentHeight - selected.bottom;
-            y = roomAbove >= roomBelow ? Math.max(0, above) : Math.min(below, parentHeight - cardHeight);
+            y = roomAbove >= roomBelow ? above : below;
         }
 
-        card.setX(0.0f);
+        card.setX(card.getLeft());
         card.setY(clamp(y, 0.0f, Math.max(0.0f, parentHeight - cardHeight)));
     }
 
-    /** Lets the user reposition the translation card vertically by dragging it. */
+    /** The card is vertically draggable, but cannot be dropped over the OCR box. */
     private static void installDrag(final View card, final ViewGroup parent, final Rect selected) {
         card.setClickable(true);
         card.setOnTouchListener(new View.OnTouchListener() {
             private float downRawY;
             private float startY;
+            private boolean moved;
+            private final float touchSlop = Math.max(8.0f,
+                    card.getResources().getDisplayMetrics().density * 8.0f);
             private final int gap = Math.max(8, Math.round(card.getResources()
                     .getDisplayMetrics().density * 8.0f));
 
@@ -138,16 +125,19 @@ public final class GSTPopupRuntime {
                 if (action == MotionEvent.ACTION_DOWN) {
                     downRawY = event.getRawY();
                     startY = card.getY();
+                    moved = false;
                     return true;
                 }
                 if (action == MotionEvent.ACTION_MOVE) {
-                    float proposed = startY + event.getRawY() - downRawY;
+                    float delta = event.getRawY() - downRawY;
+                    if (!moved && Math.abs(delta) < touchSlop) return true;
+                    moved = true;
+
+                    float proposed = startY + delta;
                     int height = card.getHeight();
                     int maxY = Math.max(0, parent.getHeight() - height);
                     proposed = clamp(proposed, 0.0f, (float) maxY);
 
-                    // Keep a safety gap around the OCR/detection box even while
-                    // the user is dragging the translation card.
                     boolean overlaps = proposed < selected.bottom + gap
                             && proposed + height > selected.top - gap;
                     if (overlaps) {
@@ -158,20 +148,19 @@ public final class GSTPopupRuntime {
                         if (aboveFits && belowFits) {
                             proposed = Math.abs(proposed - above) <= Math.abs(proposed - below)
                                     ? above : below;
-                        } else if (aboveFits) {
-                            proposed = above;
-                        } else if (belowFits) {
-                            proposed = below;
-                        }
+                        } else if (aboveFits) proposed = above;
+                        else if (belowFits) proposed = below;
                     }
 
-                    card.setX(0.0f);
+                    card.setX(card.getLeft());
                     card.setY(clamp(proposed, 0.0f, (float) maxY));
                     return true;
                 }
-                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                if (action == MotionEvent.ACTION_UP) {
+                    if (!moved) parent.performClick();
                     return true;
                 }
+                if (action == MotionEvent.ACTION_CANCEL) return true;
                 return true;
             }
         });
@@ -190,8 +179,7 @@ public final class GSTPopupRuntime {
     }
 
     private static double linearize(double value) {
-        return value <= 0.04045
-                ? value / 12.92
+        return value <= 0.04045 ? value / 12.92
                 : Math.pow((value + 0.055) / 1.055, 2.4);
     }
 
@@ -218,7 +206,7 @@ public final class GSTPopupRuntime {
                 field.setAccessible(true);
                 return field.get(target);
             } catch (Throwable ignored) {
-                // Keep checking the class hierarchy.
+                // Continue through the class hierarchy.
             }
         }
         return null;
