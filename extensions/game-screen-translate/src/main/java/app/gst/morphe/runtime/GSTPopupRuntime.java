@@ -104,8 +104,12 @@ public final class GSTPopupRuntime {
             y = roomAbove >= roomBelow ? above : below;
         }
 
-        card.setX(card.getLeft());
-        card.setY(clamp(y, 0.0f, Math.max(0.0f, parentHeight - cardHeight)));
+        // setX/setY are absolute coordinates (left/top + translation), not
+        // parent-relative coordinates. Using setX(card.getLeft()) doubled X.
+        // Keep the layout's original horizontal position and translate only Y.
+        card.setTranslationX(0.0f);
+        float targetY = clamp(y, 0.0f, Math.max(0.0f, parentHeight - cardHeight));
+        card.setTranslationY(targetY - card.getTop());
     }
 
     /** The card is vertically draggable, but cannot be dropped over the OCR box. */
@@ -152,8 +156,10 @@ public final class GSTPopupRuntime {
                         else if (belowFits) proposed = below;
                     }
 
-                    card.setX(card.getLeft());
-                    card.setY(clamp(proposed, 0.0f, (float) maxY));
+                    // proposed is the desired top in parent coordinates.
+                    card.setTranslationX(0.0f);
+                    card.setTranslationY(clamp(proposed, 0.0f, (float) maxY)
+                            - card.getTop());
                     return true;
                 }
                 if (action == MotionEvent.ACTION_UP) {
