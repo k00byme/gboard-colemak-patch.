@@ -14,12 +14,12 @@ private val gameScreenTranslateCompatibility = Compatibility(
 )
 
 /**
- * Applies the OCR block's detected background color to the translation card and
- * positions the card relative to that block instead of leaving it centered.
+ * Makes the translation card adapt to the OCR block color, stay outside the
+ * detected text rectangle, and remain vertically draggable by the user.
  */
 val gstAdaptivePopupPatch = bytecodePatch(
     name = "Adaptive Translation Popup",
-    description = "Matches the translation card to the selected text background and anchors it beside the selected OCR area.",
+    description = "Adaptive CardView color, non-overlapping placement, and manual vertical repositioning.",
     default = true,
 ) {
     compatibleWith(gameScreenTranslateCompatibility)
@@ -39,9 +39,11 @@ val gstAdaptivePopupPatch = bytecodePatch(
         val returnIndex = instructions.indexOfLast { it.opcode == Opcode.RETURN_VOID }
         check(returnIndex >= 0) { "FloatResult.showPopup return point not found" }
 
+        // Object/Object keeps the injected call verifier-safe against the
+        // app's custom FloatResult superclass and obfuscated app view types.
         method.addInstructions(
             returnIndex,
-            "invoke-static {p0, p1}, Lapp/gst/morphe/runtime/GSTPopupRuntime;->apply(Landroid/view/View;Ljava/lang/Object;)V",
+            "invoke-static {p0, p1}, Lapp/gst/morphe/runtime/GSTPopupRuntime;->apply(Ljava/lang/Object;Ljava/lang/Object;)V",
         )
     }
 }
