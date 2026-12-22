@@ -96,3 +96,19 @@ A instalação usa um único arquivo `.mpp`. O preset só é marcado como aplica
 ## Licença e marcas
 
 Projeto independente, sem afiliação com Samsung ou Google. Não redistribui os APKs enviados para análise.
+
+---
+
+## Game Screen Translate — Adaptive Translation Popup
+
+Também há uma extensão Morphe independente para:
+
+- Package: `com.niven.game`
+- Versão suportada: `2.1.4`
+- Nome no Morphe Manager: **Adaptive Translation Popup**
+
+O patch usa a cor de fundo detectada pelo OCR do próprio app para pintar o cartão de tradução e escolhe automaticamente uma cor de texto contrastante. A caixa é ancorada ao retângulo do texto selecionado, preferindo ficar logo acima dele e usando a posição abaixo quando necessário.
+
+A documentação técnica, incluindo as classes e o método-alvo verificados no APK enviado, está em [docs/GAME_SCREEN_TRANSLATE_PATCH.md](docs/GAME_SCREEN_TRANSLATE_PATCH.md).
+
+A extensão entra no mesmo bundle `.mpp` gerado pelo GitHub Actions. Selecione somente **Adaptive Translation Popup** ao aplicar o bundle no Game Screen Translate 2.1.4.
